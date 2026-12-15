@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Interview Pad</title>
+  <meta name="description" content="Live coding interviews: a shared editor for Python, JavaScript, Rust and C++ whose code runs in your own browsers.">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <main id="landing" class="landing" hidden>
+    <div class="landing-inner">
+      <h1 class="wordmark"><img src="/favicon.svg" alt="" width="36" height="36"> Interview Pad</h1>
+      <p class="lede">A shared editor for coding interviews in Python, JavaScript, Rust and C++. You both type
+        in the same file, live, and the code runs in your own browsers.</p>
+
+      <form id="start-form" class="start" autocomplete="on">
+        <label for="start-name">Your name</label>
+        <div class="start-row">
+          <input id="start-name" name="name" maxlength="40" autocomplete="name" placeholder="e.g. Sam" required>
+          <button type="submit" class="btn primary">Start an interview</button>
+        </div>
+      </form>
+
+      <ol class="how">
+        <li><b>Start a room</b> and send the candidate the invite link.</li>
+        <li><b>Edit together.</b> Every keystroke and cursor shows up on both screens.</li>
+        <li><b>Run.</b> Python 3.14, JavaScript, Rust 1.83 and C++20 run right in the browser of whoever
+          presses Run (Python and the Rust and C++ compilers as WebAssembly). Everyone sees the output.
+          Anyone can leave; the others carry on.</li>
+        <li><b>Close the room</b> when the interview is over (rooms made from a template close by themselves,
+          after two hours unless you pick otherwise). Its link stops working for everyone, and only you can
+          still see its code.</li>
+      </ol>
+      <section class="tpl-intro" aria-labelledby="tpl-intro-title">
+        <h2 id="tpl-intro-title">Templates</h2>
+        <p>Write your questions once, with starter code in Python, JavaScript, Rust and C++, then make a room
+          from them for each candidate. <b>There are no accounts or profiles:</b> each template lives at its own
+          secret link, and that link is the only way back to it, so bookmark it. Anyone who has the link can
+          open and change the template; candidates only ever get a room’s link.</p>
+        <a class="btn" href="/t/new">New template</a>
+      </section>
+
+      <!-- 90 days: ROOM_TTL_DAYS, a year: TEMPLATE_TTL_DAYS in server/server.mjs -->
+      <p class="fine">The server hands out the page, passes edits between your browsers and saves each room’s
+        code (not its input or output) and each template, so their links open them again later, for anyone
+        who has the link. It also logs the internet address and browser of everyone who opens a room. A room
+        nobody opens for 90 days is deleted, with its log; a template, after a year. The server never runs
+        code; your browsers do.</p>
+      <p class="fine"><a href="/licenses.txt">Open-source licenses</a> of the software it’s built from.</p>
+
+      <section id="recent-tpls" class="recent" hidden>
+        <h2>Templates opened in this browser</h2>
+        <ul id="recent-tpls-list"></ul>
+        <p class="fine">Only this browser keeps this list, and clearing its data clears it: bookmark your
+          templates too.</p>
+      </section>
+
+      <section id="recent" class="recent" hidden>
+        <h2>Recent rooms in this browser</h2>
+        <ul id="recent-list"></ul>
+      </section>
+    </div>
+  </main>
+
+  <div id="room" class="room" hidden>
+    <header class="topbar">
+      <a class="brand" href="/" title="Interview Pad home"><img src="/favicon.svg" alt="" width="22" height="22"><span>Interview Pad</span></a>
+      <span id="conn" class="conn" data-state="connecting" role="status">Connecting…</span>
+      <ul id="people" class="people" aria-label="People in this room"></ul>
+      <div class="spacer"></div>
+      <span id="closes" class="closes" role="status" hidden></span>
+      <button id="add-time" class="btn small" type="button" hidden>+30 min</button>
+      <button id="copy-link" class="btn" type="button">Copy invite link</button>
+      <button id="download" class="btn" type="button" title="Download the code">Download</button>
+      <button id="close-room" class="btn danger" type="button" title="Close the room for good, after the interview" hidden>Close room</button>
+    </header>
+
+    <section id="kept" class="keep kept-bar" aria-labelledby="kept-title" hidden>
+      <h2 id="kept-title">This room is closed</h2>
+      <p id="kept-text"></p>
+      <button id="kept-forget" class="btn small danger" type="button" hidden>Delete its code for good</button>
+    </section>
+
+    <section class="pane editor-pane" aria-label="Editor">
+      <div class="pane-head">
+        <select id="lang" class="lang" aria-label="Language"></select>
+        <span id="filename" class="filename">main.py</span>
+        <span id="save-state" class="save-state" role="status"></span>
+        <span id="run-hint" class="hint"></span>
+        <div class="spacer"></div>
+        <button id="stop" class="btn danger" type="button" hidden>Stop</button>
+        <button id="run" class="btn primary run" type="button" disabled>
+          <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M4 2.5v11l9-5.5z" fill="currentColor"/></svg>
+          <span id="run-label">Run</span> <kbd id="run-key">Ctrl ↵</kbd>
+        </button>
+      </div>
+      <div id="editor" class="editor"></div>
+    </section>
+
+    <section class="pane side-pane" aria-label="Output and input">
+      <div class="pane-head">
+        <h2>Output</h2>
+        <span id="run-status" class="run-status" role="status"></span>
+        <div class="spacer"></div>
+        <button id="clear" class="btn small" type="button" title="Clear every run’s output">Clear</button>
+      </div>
+      <div id="output" class="output empty" tabindex="0" role="region" aria-label="Program output, one section per run"></div>
+      <div class="pane-head sub">
+        <h2><button id="stdin-toggle" class="fold" type="button" aria-expanded="true" aria-controls="stdin">Input <span class="muted">stdin</span></button></h2>
+        <span id="stdin-note" class="hint"></span>
+      </div>
+      <div id="stdin" class="stdin"></div>
+    </section>
+  </div>
+
+  <main id="closed" class="landing" hidden>
+    <div class="landing-inner">
+      <h1 class="wordmark"><img src="/favicon.svg" alt="" width="36" height="36"> Interview Pad</h1>
+      <h2 class="closed-title">This room is closed</h2>
+      <p id="closed-text" class="lede">The interview is over: this link doesn’t open the room anymore.
+        Only the person who made the room can still see its code.</p>
+      <a class="btn" href="/">Start a new interview</a>
+    </div>
+  </main>
+
+  <div id="tpl" class="tpl" hidden>
+    <header class="topbar">
+      <a class="brand" href="/" title="Interview Pad home"><img src="/favicon.svg" alt="" width="22" height="22"><span>Interview Pad</span></a>
+      <span class="kind">Template</span>
+      <span id="tpl-save" class="save-state" role="status"></span>
+      <span id="tpl-actions" class="inline-actions"></span>
+      <div class="spacer"></div>
+      <button id="tpl-delete" class="btn danger" type="button" disabled>Delete</button>
+      <label class="close-after" for="tpl-close-after" title="A room made from this template closes by itself this long after it’s made: everyone is sent out and its link stops working. Only you can still see its code.">Room closes after
+        <select id="tpl-close-after" class="lang"></select></label>
+      <button id="tpl-start" class="btn primary" type="button" disabled>Make a room for a candidate</button>
+    </header>
+
+    <section id="tpl-keep" class="keep" data-saved="false" aria-labelledby="tpl-keep-title">
+      <h2 id="tpl-keep-title"></h2>
+      <p id="tpl-keep-text"></p>
+      <div id="tpl-link-row" class="link-row" hidden>
+        <input id="tpl-link" readonly spellcheck="false" aria-label="This template’s link">
+        <button id="tpl-copy" class="btn" type="button">Copy link</button>
+      </div>
+      <div id="tpl-rooms" class="tpl-rooms" hidden>
+        <span class="muted">Rooms made from it in this browser:</span>
+        <ul id="tpl-rooms-list"></ul>
+      </div>
+    </section>
+
+    <section id="tpl-pane" class="pane tpl-pane" aria-label="Template">
+      <div class="pane-head">
+        <input id="tpl-name" class="tpl-name" maxlength="100" autocomplete="off" placeholder="Name it, e.g. “Two Sum, then follow-ups”" aria-label="Template name">
+        <div class="spacer"></div>
+        <span class="tpl-lang-wrap">
+          <label class="tpl-lang-label" for="tpl-lang">Rooms start in</label>
+          <select id="tpl-lang" class="lang"></select>
+        </span>
+      </div>
+      <div class="pane-head sub">
+        <div id="tpl-tabs" class="tabs" role="tablist" aria-label="Starter code, one file per language"></div>
+        <span id="tpl-file" class="filename"></span>
+        <span class="hint">Starter code per language. Rooms open in the language above; the others are a switch away.</span>
+      </div>
+      <div id="tpl-editor" class="editor" role="tabpanel"></div>
+    </section>
+  </div>
+
+  <dialog id="room-dialog" class="wide" aria-labelledby="room-title">
+    <h2 id="room-title">Room ready: send its link to the candidate</h2>
+    <p class="dialog-text">It starts with the template’s code as saved just now; changing the template later
+      doesn’t change the room, and the room’s link doesn’t lead back to the template. Make a new room for each
+      candidate.</p>
+    <div class="link-row">
+      <input id="room-link" readonly spellcheck="false" aria-label="The room’s link">
+      <button id="room-copy" class="btn primary" type="button">Copy link</button>
+    </div>
+    <p id="room-closes" class="dialog-text"></p>
+    <p class="dialog-text">Your own link to the room carries its key: with it, any browser can close the room and
+      read its code once it’s closed. This browser keeps the key already; keep the link to yourself.</p>
+    <div class="link-row">
+      <input id="room-own" readonly spellcheck="false" aria-label="Your own link to the room, with its key">
+      <button id="room-own-copy" class="btn" type="button">Copy</button>
+    </div>
+    <div class="actions">
+      <button id="room-close" class="btn" type="button">Close</button>
+      <a id="room-open" class="btn" href="/">Open the room</a>
+    </div>
+  </dialog>
+
+  <dialog id="close-dialog" class="wide" aria-labelledby="close-title">
+    <h2 id="close-title">Close this room for good?</h2>
+    <p class="dialog-text">Everyone in it is sent out, and its link stops working for them. Its code stays on the
+      server, sealed with the room’s key: only you can open it again (this room’s link, in this browser),
+      and you can delete it for good from there.</p>
+    <div class="actions">
+      <button id="close-download" class="btn" type="button">Download the code</button>
+      <div class="spacer"></div>
+      <button id="close-cancel" class="btn" type="button">Cancel</button>
+      <button id="close-confirm" class="btn danger" type="button">Close room</button>
+    </div>
+  </dialog>
+
+  <dialog id="name-dialog" aria-labelledby="name-title">
+    <form id="name-form">
+      <h2 id="name-title">Join the interview</h2>
+      <label for="name-input">Your name, as the others will see it</label>
+      <input id="name-input" maxlength="40" autocomplete="name" required>
+      <div class="actions"><button id="name-submit" class="btn primary" type="submit">Join</button></div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

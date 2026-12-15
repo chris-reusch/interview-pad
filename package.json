@@ -1,0 +1,43 @@
+{
+  "name": "interview-pad",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Live coding interviews in Python, JavaScript, Rust and C++: a shared editor, and code that runs in the participants’ browsers. The server only hands out files and relays.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node dist/server.mjs",
+    "dev": "node build.mjs && VENDOR_DIR=${VENDOR_DIR:-$HOME/interview-pad/vendor} node dist/server.mjs",
+    "test": "node --test test/relay.test.mjs test/save.test.mjs test/lang.test.mjs test/history.test.mjs test/geo.test.mjs test/templates.test.mjs test/close.test.mjs test/highlight.test.mjs test/suggest.test.mjs",
+    "e2e": "node test/e2e-editor.mjs && node test/e2e-suggest.mjs && node test/e2e-admin.mjs && node test/e2e-templates.mjs && node test/e2e.mjs"
+  },
+  "dependencies": {
+    "@bjorn3/browser_wasi_shim": "0.4.2",
+    "@codemirror/autocomplete": "6.20.4",
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/lang-cpp": "6.0.3",
+    "@codemirror/lang-javascript": "6.2.5",
+    "@codemirror/lang-python": "6.2.1",
+    "@codemirror/lang-rust": "6.0.2",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/search": "6.7.3",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.3",
+    "@lezer/highlight": "1.2.5",
+    "@oligami/browser_wasi_shim-threads": "0.5.0",
+    "lib0": "0.2.121",
+    "ws": "8.23.2",
+    "y-codemirror.next": "0.3.6",
+    "y-protocols": "1.0.7",
+    "yjs": "13.6.33"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "mmdb-lib": "3.0.5",
+    "playwright-core": "1.66.0"
+  }
+}
