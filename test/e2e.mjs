@@ -32,6 +32,7 @@ import { LANGS } from '../web/src/langs.js';
 import { KEEP_RUNS } from '../web/src/history.js';
 import { MAX_CODE_CHARS, fnv1a } from '../web/src/schema.js';
 import { parseCopy } from '../web/src/saving.js';
+import { ROOM_LOCK } from '../web/src/provider.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -1090,6 +1091,9 @@ try {
   await waitEditor(grace, answer);
   await henry.waitForFunction((k) => localStorage.getItem(k), `ip:doc:${closeId}`);
   await grace.waitForFunction(() => document.querySelector('#save-state').textContent === 'Saved', null, { timeout: 10_000 });
+  // Both pages hold the lock that keeps Chrome from freezing their tabs (provider.js), while the room's open.
+  const holdsLock = (page) => page.evaluate(async (name) => (await navigator.locks.query()).held.some((l) => l.name === name), ROOM_LOCK);
+  assert.deepEqual([await holdsLock(grace), await holdsLock(henry)], [true, true]);
 
   await grace.click('#close-room');
   await grace.waitForSelector('#close-dialog[open]');
@@ -1106,6 +1110,7 @@ try {
   await grace.keyboard.insertText('more');
   await grace.keyboard.press('ControlOrMeta+z');
   assert.equal(await readEditor(grace), answer); // read-only now
+  assert.deepEqual([await holdsLock(grace), await holdsLock(henry)], [false, false]);
   assert.equal(await grace.isVisible('#close-room'), false);
   assert.ok((await grace.evaluate(() => localStorage.getItem('ip:keys') || '')).includes(closeId)); // her key stays
   if (server) {

@@ -2,7 +2,7 @@
 // key (seal.mjs), the stores' closed and seals tables, the relay sending everyone away (4010) and
 // turning everyone after them away, rooms closing by themselves when their time is up, the API a room's
 // maker uses with its key (/api/rooms/close, code, forget, time), the private page's Close room, and a
-// page's connection giving up on a closed room.
+// page's connection giving up on a closed room (and letting go of the lock that keeps its tab awake).
 //   node --test test/close.test.mjs
 
 import { test, before, after } from 'node:test';
@@ -26,7 +26,7 @@ import { PROTOCOL, ROOM_KEY_RE, ID_ALPHABET, ADD_TIME_MIN, MAX_AHEAD_MIN, roomOf
 
 globalThis.window = new EventTarget();
 globalThis.WebSocket = WebSocket;
-const { RelayProvider } = await import('../web/src/provider.js');
+const { RelayProvider, ROOM_LOCK } = await import('../web/src/provider.js');
 
 const DAY = 86_400_000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -593,6 +593,32 @@ test('a page connecting to a closed room hears so (room-closed) and doesn’t tr
     p.destroy();
     awareness.destroy();
   } finally {
+    await app.close();
+  }
+});
+
+test('a page in a room holds a Web Lock, so Chrome doesn’t freeze its tab, until it’s done with the room', async () => {
+  const held = [];
+  const request = async (name, { mode }, whileHeld) => {
+    held.push(`${name} (${mode})`);
+    await whileHeld({ name, mode });
+    held.pop();
+  };
+  const real = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value: { locks: { request } }, configurable: true });
+  const { app } = await serve();
+  const awareness = new Awareness(new Y.Doc());
+  try {
+    const { id } = app.relay.createRoom({});
+    const p = new RelayProvider(`ws://127.0.0.1:${app.port}/ws/${id}`, awareness.doc, awareness, { params: () => ({ v: PROTOCOL }) });
+    await until(() => p.status === 'connected', 3000, 'connected');
+    assert.deepEqual(held, [`${ROOM_LOCK} (shared)`]); // shared: several tabs may be in rooms
+    p.destroy();
+    await until(() => held.length === 0, 1000, 'the lock let go');
+  } finally {
+    if (real) Object.defineProperty(globalThis, 'navigator', real);
+    else delete globalThis.navigator;
+    awareness.destroy();
     await app.close();
   }
 });

@@ -26,6 +26,11 @@ run it.
   - Someone who hasn't given a name yet isn't in anyone's list, and sees no code. Their browser syncs all the
     same: as the first one in, it has the room for whoever comes next.
   - It also saves each room's code, which the browsers send it as text (below).
+- **Tabs in the background stay in the room.** Chrome freezes all but the few tabs used last, for most of every
+  minute, and hangs up a frozen page's WebSocket: whoever switched to another tab would leave the room and come
+  back, again and again. It doesn't freeze a page that holds a Web Lock, so a page in a room holds one
+  (`stayAwake` in `provider.js`). To see it happen, start Chrome 159 or later with
+  `--enable-features=InfiniteTabsFreezing:num_protected_tabs/0` and leave a room in a hidden tab for a few minutes.
 - **Running code.** Run writes a request into the document, naming the presser's own browser as the runner.
   That browser runs the code and writes the output back, in batches, tagged with the run id.
   - Anyone can press Run or Stop, and anyone can leave; nobody's tab is special.

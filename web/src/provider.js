@@ -24,6 +24,20 @@ export const ROOM_FULL = 4001;
 export const OUTDATED = 4009;
 export const ROOM_CLOSED = 4010;
 const STABLE_AFTER = 10_000; // a connection that lasted this long resets the wait between attempts
+export const ROOM_LOCK = 'interview-pad: in a room'; // see stayAwake()
+
+/**
+ * Chrome freezes the tabs in the background, all but the few used last, for most of every minute, and
+ * hangs up a frozen page's WebSocket: whoever looks at another tab for a while would leave the room and
+ * come back, again and again, and what they were running would stop. It leaves alone a page that holds a
+ * Web Lock, so a page in a room holds one (nobody ever waits for it). Returns a function to let go of it.
+ */
+function stayAwake() {
+  let letGo;
+  const inRoom = new Promise((resolve) => (letGo = resolve));
+  globalThis.navigator?.locks?.request(ROOM_LOCK, { mode: 'shared' }, () => inRoom).catch(() => {}); // no lock: it may freeze
+  return letGo;
+}
 
 /** The client ids an encoded awareness update speaks for. */
 function awarenessClients(update) {
@@ -86,6 +100,7 @@ export class RelayProvider extends Observable {
     doc.on('update', this.onDocUpdate);
     awareness.on('update', this.onAwarenessUpdate);
     window.addEventListener('pagehide', this.onPageHide);
+    this.letSleep = stayAwake();
     this.connect();
   }
 
@@ -219,6 +234,7 @@ export class RelayProvider extends Observable {
     this.doc.off('update', this.onDocUpdate);
     this.awareness.off('update', this.onAwarenessUpdate);
     window.removeEventListener('pagehide', this.onPageHide);
+    this.letSleep();
     this.ws?.close();
     super.destroy();
   }
