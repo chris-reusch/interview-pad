@@ -16,12 +16,14 @@ room's code as text, so a small machine is plenty. There are no accounts: a room
   (`#[test]`), warnings, tracebacks and exit codes work as you'd expect.
 - **Templates.** Write your questions once, with starter code in each language, at a secret link of your own, and
   make a room from them for each candidate.
+- **Named rooms.** Start "Sam's interview": everyone in the room sees what it's called, and whoever made it can change
+  that.
 - **Closing a room.** After the interview, whoever made the room closes it, or it closes by itself (after two hours,
   for a room made from a template, unless you pick otherwise). Its link stops working for everyone, and only its
   maker can still read the code, which the server keeps sealed with the room's key.
 - **The small things.** Syntax colours, autocomplete, a console that keeps the last 20 runs, dark mode, downloads.
-- **A private page** for whoever runs the site: the saved code, who opened each room, names for rooms, templates
-  only you see.
+- **A private page** for whoever runs the site: the saved code, who opened each room, and names for rooms and templates
+  that only you see.
 
 [How it works](docs/design.md) has all the details.
 
@@ -92,8 +94,8 @@ docker run -d --name interview-pad -p 127.0.0.1:8122:8122 --user "$(id -u):$(id 
 
 Set `ADMIN_PORT` to get it, on a port of its own. **It has no login**, so keep that port where only you can reach
 it: localhost, an SSH tunnel or a VPN, and never behind the public proxy. It lists the rooms by last use, shows
-their code and who opened them, closes them, gives them names, keeps templates that only you see, and makes rooms
-from them.
+their code and who opened them, closes them, gives them names of your own that nobody in them sees, keeps templates that
+only you see, and makes rooms from them.
 
 With DB-IP's free City Lite database it also shows roughly where each visitor was: run
 `node scripts/geo.mjs <folder>` now and then, and set `GEO_DB=<folder>/dbip-city-lite.mmdb`. Addresses are looked up
@@ -132,8 +134,8 @@ All are environment variables.
   Content-Security-Policy: no network, no access to the page, nothing to load but its own compiler.
 - **The link is the key.** Anyone with a room's link can read its code, until 90 days after its last use or until the
   room is closed. Anyone with a template's link can read, change and delete it.
-- The database has only hashes of those links. A closed room's code is encrypted for its maker's key, which the
-  server doesn't keep.
+- The database has only hashes of those links. A closed room's code and name are encrypted for its maker's key, which
+  the server doesn't keep.
 - Anyone in a room can write any part of its document, so a modified client could fake an output. Rerun the code
   in your own browser if it matters.
 
@@ -147,6 +149,7 @@ All are environment variables.
 - 50,000 characters of code per language: the editor stops there, and that's the most the server saves.
   200,000 in the Input box.
 - 8 people per room.
+- Room names: 80 characters; 60 an hour per address, changes included.
 - Templates: 100 characters of name, 50,000 of code per language; 20 new ones an hour per address.
 - Closing rooms: 30 an hour per address. A closed room's link stays dead for a year, and its kept code
   stays for as long (or until its maker deletes it).
@@ -170,14 +173,14 @@ All are environment variables.
 
 ```
 npm run dev                     # build, then serve on http://127.0.0.1:8122 (VENDOR_DIR says where the compilers are)
-npm test                        # server, relay, saving, languages, colours, autocomplete
+npm test                        # server, relay, saving, closing, names, languages, colours, autocomplete
 npm run e2e                     # the browser tests; they need `npm run build`, the compilers and internet access
 node test/e2e-editor.mjs        # just how the editor looks
 node test/e2e-suggest.mjs       # just autocomplete
 node test/e2e-admin.mjs         # just the private page
 node test/e2e-templates.mjs     # just templates made on the site
 node test/e2e.mjs --shots DIR   # rooms and all four languages, with screenshots
-node test/e2e.mjs --url https://pad.example.com    # the same, against a running site
+node test/e2e.mjs --url https://pad.example.com    # the same, against a running site; its rooms are closed again
 ```
 
 The browser tests use Chromium from Playwright's cache (`npx playwright-core install chromium`), or

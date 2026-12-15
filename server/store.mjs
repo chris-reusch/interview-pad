@@ -19,7 +19,11 @@
 // MAX_VISITS_PER_ROOM addresses per room and MAX_VISITS in all: past that the oldest go, those of rooms
 // with no saved code first. Visits go after ROOM_TTL_DAYS too, like rooms.
 //
-// Rooms' names (table names: room hash -> name), given on the private page, and the code templates
+// What rooms are called (table titles: room hash -> title): the name a room's maker gave it, which everyone
+// in the room sees. It counts toward the cap like code, and goes when nothing else of the room is left; when the room
+// closes it's sealed along with the code (below).
+//
+// The private page's own names for rooms (table names: room hash -> name), and the code templates
 // rooms can start from (table templates). Both only ever reach the private page (admin.mjs): a
 // template's code goes into a room only when a room is made from it there.
 //
@@ -44,6 +48,10 @@
 //
 // SqliteStore keeps the rows in a file (node:sqlite, built into Node 22.13+); MemoryStore keeps them
 // in memory (tests, and `npm run dev` without DB_PATH). Both are synchronous, with the same methods.
+//
+// What's deleted leaves the file too. SQLite alone only marks its place as free, so the code of a closed room would
+// stay there in plain text: here it's overwritten (secure_delete), and the write-ahead log, which has earlier copies
+// of pages, is emptied as soon as a room closes, and hourly (purge()).
 
 import crypto from 'node:crypto';
 import { LANG_IDS } from '../web/src/schema.js';
@@ -69,6 +77,10 @@ export const linkTemplateBytes = (t) =>
   64 + Buffer.byteLength(t.name) + t.lang.length +
   LANG_IDS.reduce((n, id) => n + (t.code[id] == null ? 0 : Buffer.byteLength(t.code[id])), 0);
 
+/** About how much a room's title takes, in bytes (it counts toward the same cap). */
+export const titleBytes = (title) => (title ? TITLE_ROW + Buffer.byteLength(title) : 0);
+const TITLE_ROW = 80;
+
 export const MAX_VISITS_PER_ROOM = 100;
 export const MAX_VISITS = 20_000;
 const MAX_UA = 300; // characters of a User-Agent kept
@@ -86,6 +98,7 @@ export class MemoryStore {
     this.rows = new Map();
     this.byRoom = new Map(); // room -> Map(address -> visit)
     this.nVisits = 0;
+    this.titles = new Map(); // room -> { title, at }
     this.names = new Map(); // room -> { name, at }
     this.tpls = new Map(); // template id -> template
     this.nextTpl = 1;
@@ -106,10 +119,11 @@ export class MemoryStore {
     const r = this.rows.get(id);
     if (r) r.at = at;
   }
-  /** rooms; bytes: rooms' and site templates' together (what the cap counts); visits; linkTemplates. */
+  /** rooms; bytes: rooms' (with their titles) and site templates' together, what the cap counts; visits; linkTemplates. */
   stats() {
     let bytes = 0;
     for (const r of this.rows.values()) bytes += rowBytes(r);
+    for (const t of this.titles.values()) bytes += titleBytes(t.title);
     for (const t of this.links.values()) bytes += linkTemplateBytes(t);
     for (const c of this.shut.values()) bytes += c.sealed?.length ?? 0;
     return { rooms: this.rows.size, bytes, visits: this.nVisits, linkTemplates: this.links.size, closed: this.shut.size };
@@ -119,12 +133,13 @@ export class MemoryStore {
     return this.shut.get(room)?.at ?? null;
   }
   /**
-   * Close room `room`: delete its saved code and its seal, and remember it closed, with `sealed` (its
-   * code, sealed; null: not kept). Closing a closed room changes nothing. Returns the row deleted, or null.
+   * Close room `room`: delete its saved code, its title and its seal, and remember it closed, with `sealed` (its
+   * code and title, sealed; null: not kept). Closing a closed room changes nothing. Returns the row deleted, or null.
    */
   closeRoom(room, at, sealed = null) {
     const row = this.get(room);
     this.rows.delete(room);
+    this.titles.delete(room);
     this.seals.delete(room);
     if (!this.shut.has(room)) this.shut.set(room, { at, sealed: sealed ? Uint8Array.from(sealed) : null });
     return row;
@@ -180,13 +195,23 @@ export class MemoryStore {
   list({ q = '', limit = 100, offset = 0 } = {}) {
     const has = (t) => t?.toLowerCase().includes(q.toLowerCase());
     const all = [...this.rows.values()]
-      .filter((r) => !q || LANG_IDS.some((l) => has(r.code[l])) || has(this.nameOf(r.id)))
+      .filter((r) => !q || LANG_IDS.some((l) => has(r.code[l])) || has(this.nameOf(r.id)) || has(this.titleOf(r.id)))
       .sort((a, b) => b.at - a.at);
     return {
       total: all.length,
-      rows: all.slice(offset, offset + limit).map((r) => ({ ...summary(r, this.byRoom.get(r.id)?.size ?? 0), name: this.nameOf(r.id) })),
+      rows: all.slice(offset, offset + limit).map((r) => ({ ...summary(r, this.byRoom.get(r.id)?.size ?? 0), name: this.nameOf(r.id), title: this.titleOf(r.id) })),
     };
   }
+  /** What everyone in room `room` sees it called; '' if it has no name. */
+  titleOf(room) {
+    return this.titles.get(room)?.title ?? '';
+  }
+  /** Call room `room` `title` ('' takes the title away). */
+  setTitle(room, title, at) {
+    if (title) this.titles.set(room, { title, at });
+    else this.titles.delete(room);
+  }
+  /** The private page's own name for room `room`, or null. */
   nameOf(room) {
     return this.names.get(room)?.name ?? null;
   }
@@ -269,10 +294,10 @@ export class MemoryStore {
   visits(room) {
     return [...(this.byRoom.get(room)?.values() ?? [])].map((v) => ({ ...v })).sort((a, b) => b.last - a.last);
   }
-  /** The latest visits to any room, most recent first, with the room's name. */
+  /** The latest visits to any room, most recent first, with the room's name and title. */
   recentVisits(limit = 50) {
     const all = [];
-    for (const [room, m] of this.byRoom) for (const v of m.values()) all.push({ room, ...v, name: this.nameOf(room) });
+    for (const [room, m] of this.byRoom) for (const v of m.values()) all.push({ room, ...v, name: this.nameOf(room), title: this.titleOf(room) });
     return all.sort((a, b) => b.last - a.last).slice(0, limit);
   }
   /** Delete the rooms nobody has opened or edited since `before`, and the visits from before then. */
@@ -287,6 +312,7 @@ export class MemoryStore {
     const old = [];
     for (const [room, m] of this.byRoom) for (const v of m.values()) if (v.last < before) old.push([room, v.ip]);
     this.dropVisits(old);
+    for (const [room, x] of this.titles) if (x.at < before && !this.rows.has(room) && !this.byRoom.has(room)) this.titles.delete(room);
     for (const [room, x] of this.names) if (x.at < before && !this.rows.has(room)) this.names.delete(room);
     for (const [room, x] of this.seals) if (x.at < before && !this.rows.has(room)) this.seals.delete(room);
     return n;
@@ -309,6 +335,7 @@ export class SqliteStore {
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
       PRAGMA busy_timeout = 2000;
+      PRAGMA secure_delete = ON;
       CREATE TABLE IF NOT EXISTS pads (
         id TEXT PRIMARY KEY,
         lang TEXT NOT NULL,
@@ -328,6 +355,11 @@ export class SqliteStore {
         PRIMARY KEY (room, ip)
       ) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS visits_last ON visits (last);
+      CREATE TABLE IF NOT EXISTS titles (
+        room TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        at INTEGER NOT NULL
+      ) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS names (
         room TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -371,6 +403,14 @@ export class SqliteStore {
       const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
       for (const l of LANG_IDS) if (!have.has(l)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${l} TEXT`);
     }
+    // A file from before secure_delete may still hold what was deleted until then: written anew, once, it doesn't.
+    if (Number(db.prepare('PRAGMA user_version').get().user_version) < 1) {
+      try {
+        // The copy this makes is kept in memory: in a container there may be nowhere to put a temporary file.
+        db.exec('PRAGMA temp_store = MEMORY; VACUUM; PRAGMA temp_store = DEFAULT; PRAGMA user_version = 1');
+      } catch {} // a full disk, say: the next start tries again
+    }
+    this.purge();
     const codeBytes = LANG_IDS.map((l) => `COALESCE(LENGTH(CAST(${l} AS BLOB)), 0)`).join(' + ');
     const size = `64 + LENGTH(lang) + LENGTH(gen) + LENGTH(sv) + 16 + ${codeBytes}`;
     this.q = {
@@ -408,16 +448,22 @@ export class SqliteStore {
       expireClosed: db.prepare('DELETE FROM closed WHERE at < ?'),
       trimClosed: db.prepare('DELETE FROM closed WHERE room IN (SELECT room FROM closed ORDER BY at LIMIT ?)'),
       list: db.prepare(`SELECT pads.id AS id, lang, pads.at AS at, ${LANG_LENGTHS},
-        names.name AS name, (SELECT COUNT(*) FROM visits WHERE visits.room = pads.id) AS people
-        FROM pads LEFT JOIN names ON names.room = pads.id ORDER BY pads.at DESC LIMIT ? OFFSET ?`),
+        names.name AS name, titles.title AS title, (SELECT COUNT(*) FROM visits WHERE visits.room = pads.id) AS people
+        FROM pads LEFT JOIN names ON names.room = pads.id LEFT JOIN titles ON titles.room = pads.id
+        ORDER BY pads.at DESC LIMIT ? OFFSET ?`),
       count: db.prepare('SELECT COUNT(*) AS n FROM pads'),
       search: db.prepare(`SELECT pads.id AS id, lang, pads.at AS at, ${LANG_LENGTHS},
-        names.name AS name, (SELECT COUNT(*) FROM visits WHERE visits.room = pads.id) AS people
-        FROM pads LEFT JOIN names ON names.room = pads.id
-        WHERE ${LANG_LIKE} OR names.name LIKE :q ESCAPE '\\'
+        names.name AS name, titles.title AS title, (SELECT COUNT(*) FROM visits WHERE visits.room = pads.id) AS people
+        FROM pads LEFT JOIN names ON names.room = pads.id LEFT JOIN titles ON titles.room = pads.id
+        WHERE ${LANG_LIKE} OR names.name LIKE :q ESCAPE '\\' OR titles.title LIKE :q ESCAPE '\\'
         ORDER BY pads.at DESC LIMIT :limit OFFSET :offset`),
-      searchCount: db.prepare(`SELECT COUNT(*) AS n FROM pads LEFT JOIN names ON names.room = pads.id
-        WHERE ${LANG_LIKE} OR names.name LIKE :q ESCAPE '\\'`),
+      searchCount: db.prepare(`SELECT COUNT(*) AS n FROM pads LEFT JOIN names ON names.room = pads.id LEFT JOIN titles ON titles.room = pads.id
+        WHERE ${LANG_LIKE} OR names.name LIKE :q ESCAPE '\\' OR titles.title LIKE :q ESCAPE '\\'`),
+      titleOf: db.prepare('SELECT title FROM titles WHERE room = ?'),
+      setTitle: db.prepare('INSERT INTO titles (room, title, at) VALUES (?, ?, ?) ON CONFLICT (room) DO UPDATE SET title = excluded.title, at = excluded.at'),
+      dropTitle: db.prepare('DELETE FROM titles WHERE room = ?'),
+      titleStats: db.prepare(`SELECT COALESCE(SUM(${TITLE_ROW} + LENGTH(CAST(title AS BLOB))), 0) AS bytes FROM titles`),
+      expireTitles: db.prepare('DELETE FROM titles WHERE at < ? AND room NOT IN (SELECT id FROM pads) AND room NOT IN (SELECT room FROM visits)'),
       nameOf: db.prepare('SELECT name FROM names WHERE room = ?'),
       setName: db.prepare('INSERT INTO names (room, name, at) VALUES (?, ?, ?) ON CONFLICT (room) DO UPDATE SET name = excluded.name, at = excluded.at'),
       dropName: db.prepare('DELETE FROM names WHERE room = ?'),
@@ -430,8 +476,9 @@ export class SqliteStore {
       seen: db.prepare('UPDATE visits SET last = ?, n = n + 1, ua = ? WHERE room = ? AND ip = ?'),
       firstVisit: db.prepare('INSERT INTO visits (room, ip, ua, first, last, n) VALUES (?, ?, ?, ?, ?, 1)'),
       roomVisits: db.prepare('SELECT ip, ua, first, last, n FROM visits WHERE room = ? ORDER BY last DESC'),
-      recentVisits: db.prepare(`SELECT visits.room AS room, ip, ua, first, last, n, names.name AS name
-        FROM visits LEFT JOIN names ON names.room = visits.room ORDER BY last DESC LIMIT ?`),
+      recentVisits: db.prepare(`SELECT visits.room AS room, ip, ua, first, last, n, names.name AS name, titles.title AS title
+        FROM visits LEFT JOIN names ON names.room = visits.room LEFT JOIN titles ON titles.room = visits.room
+        ORDER BY last DESC LIMIT ?`),
       roomVisitCount: db.prepare('SELECT COUNT(*) AS n FROM visits WHERE room = ?'),
       dropRoomOldest: db.prepare(`DELETE FROM visits WHERE room = :room AND ip IN
         (SELECT ip FROM visits WHERE room = :room ORDER BY last LIMIT :n)`),
@@ -458,7 +505,16 @@ export class SqliteStore {
   }
 
   recentVisits(limit = 50) {
-    return this.q.recentVisits.all(limit).map((v) => ({ room: v.room, ip: v.ip, ua: v.ua, first: Number(v.first), last: Number(v.last), n: Number(v.n), name: v.name ?? null }));
+    return this.q.recentVisits.all(limit).map((v) => ({ room: v.room, ip: v.ip, ua: v.ua, first: Number(v.first), last: Number(v.last), n: Number(v.n), name: v.name ?? null, title: v.title ?? '' }));
+  }
+
+  titleOf(room) {
+    return this.q.titleOf.get(room)?.title ?? '';
+  }
+
+  setTitle(room, title, at) {
+    if (title) this.q.setTitle.run(room, title, at);
+    else this.q.dropTitle.run(room);
   }
 
   nameOf(room) {
@@ -493,7 +549,7 @@ export class SqliteStore {
   }
 
   list({ q = '', limit = 100, offset = 0 } = {}) {
-    const row = (r) => ({ id: r.id, lang: r.lang, at: Number(r.at), people: Number(r.people), name: r.name ?? null,
+    const row = (r) => ({ id: r.id, lang: r.lang, at: Number(r.at), people: Number(r.people), name: r.name ?? null, title: r.title ?? '',
       chars: Object.fromEntries(LANG_IDS.map((l) => [l, r[l] == null ? null : Number(r[l])])) });
     if (!q) return { total: Number(this.q.count.get().n), rows: this.q.list.all(limit, offset).map(row) };
     const like = `%${q.replace(/[\\%_]/g, (c) => '\\' + c)}%`;
@@ -525,8 +581,8 @@ export class SqliteStore {
     const r = this.q.stats.get();
     const t = this.q.linkStats.get();
     const c = this.q.closedCount.get();
-    return { rooms: Number(r.rooms), bytes: Number(r.bytes) + Number(t.bytes) + Number(c.bytes), visits: this.nVisits, linkTemplates: Number(t.n),
-      closed: Number(c.n) };
+    const bytes = [r, this.q.titleStats.get(), t, c].reduce((n, x) => n + Number(x.bytes), 0);
+    return { rooms: Number(r.rooms), bytes, visits: this.nVisits, linkTemplates: Number(t.n), closed: Number(c.n) };
   }
   closedAt(room) {
     const r = this.q.closedAt.get(room);
@@ -537,6 +593,7 @@ export class SqliteStore {
     this.db.exec('BEGIN');
     try {
       this.q.drop.run(room);
+      this.q.dropTitle.run(room);
       this.q.dropSeal.run(room);
       this.q.shut.run(room, at, sealed ?? null);
       this.db.exec('COMMIT');
@@ -544,14 +601,23 @@ export class SqliteStore {
       this.db.exec('ROLLBACK');
       throw err;
     }
+    this.purge();
     return row;
+  }
+  /** Empty the write-ahead log into the database file: until then it may hold pages as they were before a delete. */
+  purge() {
+    try {
+      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch {} // what's deleted is deleted all the same, and the next purge tries again
   }
   sealedCode(room) {
     const c = this.q.sealedCode.get(room)?.sealed;
     return c ? new Uint8Array(c) : null;
   }
   dropSealed(room) {
-    return Number(this.q.dropSealed.run(room).changes) > 0;
+    const gone = Number(this.q.dropSealed.run(room).changes) > 0;
+    if (gone) this.purge();
+    return gone;
   }
   closedRooms(limit = 50) {
     return this.q.closedRooms.all(limit).map((c) => ({ room: c.room, at: Number(c.at), kept: !!Number(c.kept), name: c.name ?? null }));
@@ -601,8 +667,10 @@ export class SqliteStore {
   expire(before) {
     const n = Number(this.q.expire.run(before).changes);
     this.nVisits -= Number(this.q.expireVisits.run(before).changes);
+    this.q.expireTitles.run(before);
     this.q.expireNames.run(before);
     this.q.expireSeals.run(before);
+    this.purge();
     return n;
   }
 

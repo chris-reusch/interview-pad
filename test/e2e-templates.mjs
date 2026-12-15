@@ -187,9 +187,14 @@ try {
   const keys = JSON.parse(await page.evaluate(() => localStorage.getItem('ip:keys')));
   assert.equal(roomOfKey(keys[room].k), room);
   assert.equal(await page.inputValue('#room-own'), `${link}#key=${keys[room].k}`);
+  // It can have a name, which the page's list then shows too.
+  await page.fill('#room-title-input', 'Two Sum with Sam');
+  await page.click('#room-title-save');
+  await page.waitForFunction(() => document.getElementById('room-title-note').textContent === 'It’s called “Two Sum with Sam” now.');
+  assert.equal(app.store.titleOf(roomKey(room)), 'Two Sum with Sam');
   await page.click('#room-close');
-  assert.match(await page.textContent('#tpl-rooms'), /Rooms made from it in this browser:\s*Room \S+ made just now, closes /);
-  log(`“Make a room for a candidate” made ${link}, with the template’s code, closing by itself in 2 hours; its link was copied`);
+  assert.match(await page.textContent('#tpl-rooms'), /Rooms made from it in this browser:\s*Two Sum with Sam made just now, closes /);
+  log(`“Make a room for a candidate” made ${link}, with the template’s code, closing by itself in 2 hours; its link was copied, and it was named`);
 
   // 6. The candidate opens the room: the template's code, in Rust first, and no way back to the template.
   const candCtx = await browser.newContext();
@@ -197,9 +202,11 @@ try {
   watch(cand, 'candidate’s room page');
   await cand.goto(link);
   await cand.waitForSelector('#name-dialog[open]');
+  await cand.waitForFunction(() => document.getElementById('name-title').textContent === 'Join “Two Sum with Sam”');
   await cand.fill('#name-input', 'Sam');
   await cand.click('#name-submit');
   await waitCode(cand, '#editor', rs);
+  assert.equal(await cand.innerText('#room-name'), 'Two Sum with Sam');
   assert.equal(await cand.inputValue('#lang'), 'rust');
   await cand.selectOption('#lang', 'python');
   await waitCode(cand, '#editor', py);
@@ -235,8 +242,15 @@ try {
   const room2 = new RegExp(`^${pub}/r/([a-z2-9]{12})$`).exec(link2)[1];
   const closes0 = app.store.sealOf(roomKey(room2)).closes;
   assert.ok(Math.abs(closes0 - (Date.now() + 30 * 60_000)) < 10_000);
-  await page.click('#room-close');
-  await page.goto(link2);
+  // This dialog has nothing of the first room's name. A name that's only typed, with “Open the room” clicked straight
+  // after, counts too.
+  assert.deepEqual([await page.inputValue('#room-title-input'), await page.textContent('#room-title-note')], ['', '']);
+  assert.match(await page.textContent('#tpl-rooms'), /Room \S+ made just now, closes .*Two Sum with Sam made /);
+  await page.fill('#room-title-input', 'Follow-ups');
+  await page.click('#room-open');
+  await page.waitForURL(link2);
+  await page.waitForFunction(() => document.getElementById('room-name').textContent === 'Follow-ups');
+  assert.equal(app.store.titleOf(roomKey(room2)), 'Follow-ups');
   await cand.goto(link2);
   await waitCode(page, '#editor', rs);
   await waitCode(cand, '#editor', rs);
@@ -272,6 +286,7 @@ try {
   await waitCode(page, '#editor', answer);
   assert.equal(await page.isVisible('#closes'), false);
   assert.equal(await page.isVisible('#add-time'), false);
+  assert.equal(await page.innerText('#room-name'), 'Follow-ups');
   const sealed = app.store.sealedCode(roomKey(room2));
   assert.ok(sealed && !Buffer.from(sealed).includes('done'));
   // Later: the room's link in this browser shows the code the server kept, in every language.

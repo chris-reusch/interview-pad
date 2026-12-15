@@ -1,5 +1,6 @@
 // The private page, for whoever runs the site: the saved code (the rooms by last use, each one's code
-// and who opened it, the latest visits, a search, "look up a link"), rooms' names, the code templates,
+// and who opened it, the latest visits, a search, "look up a link"), names for rooms that only this page
+// shows (next to the ones their makers gave them, which everyone in the room sees), the code templates,
 // and "new room" (named, from a template, closing by itself after a while), which gives the link to
 // send and the interviewer's own link (with the room's key, which lets their page close the room and
 // read its code once it's closed), and "close room", for any room. A closed room's code is sealed for
@@ -21,7 +22,7 @@
 // is refused, so another site open in the same browser can't make changes through it.
 
 import http from 'node:http';
-import { LANG_IDS, DEFAULT_LANG, MAX_CODE_CHARS, ROOM_KEY_RE, CLOSE_AFTER_MIN, DEFAULT_CLOSE_AFTER_MIN, isLang, roomOfKey } from '../web/src/schema.js';
+import { LANG_IDS, DEFAULT_LANG, MAX_CODE_CHARS, MAX_TITLE, ROOM_KEY_RE, CLOSE_AFTER_MIN, DEFAULT_CLOSE_AFTER_MIN, cleanTitle, isLang, roomOfKey } from '../web/src/schema.js';
 import { roomKey } from './store.mjs';
 
 const LABEL = { python: 'Python', javascript: 'JavaScript', rust: 'Rust', cpp: 'C++' };
@@ -85,7 +86,7 @@ const STYLE = `
   .muted { color: var(--muted); } a { color: #3e63dd; }
   form.inline { display: inline-flex; gap: .4rem; margin: .8rem 1.2rem .8rem 0; }
   form.block { display: grid; gap: .7rem; margin: .8rem 0; max-width: 100%; }
-  form.block label { display: grid; gap: .25rem; font-weight: 600; }
+  form.block label { display: grid; gap: .25rem; font-weight: 600; } form.block label .muted { font-weight: 400; }
   input, select { font: inherit; padding: .3rem .5rem; } input[type=text], input:not([type]) { min-width: 18rem; }
   button { font: inherit; padding: .3rem .8rem; justify-self: start; }
   textarea { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; padding: .5rem; width: 100%; box-sizing: border-box; tab-size: 4; }
@@ -164,10 +165,11 @@ Rooms are stored under a hash of their link, so this page can't link to them; pa
     geo
       ? `<p class="muted">Locations are rough: often only the region is right, and a VPN or a phone network shows where its exit is. They come from a copy of DB-IP’s free database on this server (${esc(geo.describe())}), so no address is sent anywhere to be looked up. <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP</a></p>`
       : '';
-  const roomCell = (key, name) =>
-    `<a href="/room/${esc(key)}">${name ? esc(name) : `<code>${esc(key.slice(0, 12))}</code>`}</a>`;
+  // A room by this page's own name for it, then in quotes what the people in it see it called; or else by its key.
+  const roomCell = (key, name, title) =>
+    `<a href="/room/${esc(key)}">${name ? esc(name) : title ? `“${esc(title)}”` : `<code>${esc(key.slice(0, 12))}</code>`}</a>${name && title ? ` <span class="muted">“${esc(title)}”</span>` : ''}`;
   const visitRows = (vs, withRoom) =>
-    vs.map((v) => `<tr>${withRoom ? `<td>${roomCell(v.room, v.name)}</td>` : ''}<td><code>${esc(v.ip)}</code></td>${geo ? `<td>${esc(place(v.ip))}</td>` : ''}
+    vs.map((v) => `<tr>${withRoom ? `<td>${roomCell(v.room, v.name, v.title)}</td>` : ''}<td><code>${esc(v.ip)}</code></td>${geo ? `<td>${esc(place(v.ip))}</td>` : ''}
 <td title="${esc(v.ua)}">${esc(browserLabel(v.ua))}</td><td>${at(v.first)}</td><td>${at(v.last)}</td><td class="n">${v.n.toLocaleString('en-US')}</td></tr>`).join('\n');
   const visitHead = (withRoom) =>
     `<thead><tr>${withRoom ? '<th>Room</th>' : ''}<th>Address</th>${geo ? '<th>Where (roughly)</th>' : ''}<th>Browser</th><th>First (${ZONE})</th><th>Last (${ZONE})</th><th class="n">Times</th></tr></thead>`;
@@ -178,7 +180,7 @@ Rooms are stored under a hash of their link, so this page can't link to them; pa
     const offset = Math.max(0, Math.floor(Number(url.searchParams.get('from')) || 0));
     const { total, rows } = store.list({ q, limit: PAGE, offset });
     const trs = rows
-      .map((r) => `<tr><td>${roomCell(r.id, r.name)}</td><td>${when(r.at)}</td><td>${esc(LABEL[r.lang] || r.lang)}</td>${LANG_IDS.map((l) => chars(r.chars[l])).join('')}
+      .map((r) => `<tr><td>${roomCell(r.id, r.name, r.title)}</td><td>${when(r.at)}</td><td>${esc(LABEL[r.lang] || r.lang)}</td>${LANG_IDS.map((l) => chars(r.chars[l])).join('')}
 <td class="n">${r.people ?? 0}</td></tr>`)
       .join('\n');
     const more = offset + rows.length < total ? `<p><a href="/?${new URLSearchParams({ ...(q ? { q } : {}), from: offset + PAGE })}">Next ${PAGE}</a></p>` : '';
@@ -199,9 +201,10 @@ Rooms are stored under a hash of their link, so this page can't link to them; pa
     const r = store.get(key);
     const vs = store.visits(key);
     const name = store.nameOf(key);
+    const called = store.titleOf(key); // what the people in it see
     const closedAt = store.closedAt(key);
     const sealed = store.sealOf(key); // rooms the server made: their code can be kept when they close
-    if (!r && !vs.length && !name && closedAt == null && !sealed) return null;
+    if (!r && !vs.length && !name && !called && closedAt == null && !sealed) return null;
     const made = url.searchParams.get('made') || '';
     const k = url.searchParams.get('key') || '';
     // The interviewer's own link carries the room's key after #: their page keeps it (and takes it out
@@ -210,7 +213,7 @@ Rooms are stored under a hash of their link, so this page can't link to them; pa
     const madeNote =
       made && /^[A-Za-z0-9_-]{6,64}$/.test(made) && roomKey(made) === key && closedAt == null
         ? `<div class="note"><strong>New room made.</strong> Its link, to send to the candidate (this page can show it only now):<br>
-<span class="link">${esc(roomLink(made))}</span>${own ? `<br><br>Your own link, the same room with its key: open it yourself, and your page can close the room after the interview, and show you its code once it’s closed. Keep it to yourself.<br>
+<span class="link">${esc(roomLink(made))}</span>${own ? `<br><br>Your own link, the same room with its key: open it yourself, and your page can rename the room, close it after the interview, and show you its code once it’s closed. Keep it to yourself.<br>
 <span class="link">${esc(own)}</span>${base ? ` · <a href="${esc(own)}" target="_blank" rel="noopener noreferrer">open it</a>` : ''}` : base ? ` · <a href="${esc(roomLink(made))}" target="_blank" rel="noopener noreferrer">open it</a>` : ''}${sealed?.closes ? `<br><br>It closes by itself ${ahead(sealed.closes)}; your own link can add time.` : ''}</div>`
         : '';
     const kept = closedAt != null && store.sealedCode(key) != null;
@@ -226,17 +229,18 @@ ${sealed?.closes ? `<p>It closes by itself ${ahead(sealed.closes)}.</p>` : ''}<p
             sealed
               ? 'Its code is kept, sealed for whoever has the room’s key (the interviewer’s own link); this page can’t read it.'
               : 'Its code is deleted: the room was made in a browser, so this server never had its key to keep the code for.'
-          } Its name and who opened it stay here.</p>
+          } This page’s name for it and who opened it stay here.</p>
 <form class="inline" action="/room/${esc(key)}/close" method="post"><label><input type="checkbox" name="sure" value="1"> Yes, close it</label><button>Close room</button></form>`;
-    const rename = `<form class="inline" action="/room/${esc(key)}/name" method="post">
-<input name="name" value="${esc(name ?? '')}" maxlength="${MAX_NAME}" placeholder="Name this room" aria-label="Room name"><button>${name ? 'Rename' : 'Name it'}</button></form>`;
+    const rename = `${called ? `<p>In the room it’s called <strong>“${esc(called)}”</strong>: its maker named it, and everyone in the room sees that.</p>` : ''}
+<form class="inline" action="/room/${esc(key)}/name" method="post">
+<input name="name" value="${esc(name ?? '')}" maxlength="${MAX_NAME}" placeholder="Name this room, on this page only" aria-label="This page’s own name for the room"><button>${name ? 'Rename' : 'Name it'}</button></form>`;
     const who = `<h2>Who opened it</h2>
 <p class="muted">Every address whose browser connected to this room, from the server’s own log. A page that reconnects counts again.</p>
 ${vs.length ? `<table>${visitHead(false)}<tbody>${visitRows(vs, false)}</tbody></table>${geoNote()}` : '<p class="muted">Nobody since the log started.</p>'}`;
-    const title = name ? esc(name) : `Room <code>${esc(key.slice(0, 12))}</code>`;
+    const title = name || called ? esc(name || `“${called}”`) : `Room <code>${esc(key.slice(0, 12))}</code>`;
     if (!r) {
       return page(
-        name || `Room ${key.slice(0, 12)}`,
+        name || called || `Room ${key.slice(0, 12)}`,
         `${header()}${madeNote}<h2>${title}</h2>${rename}
 <p class="muted">Key ${esc(key)}</p>${closedAt != null ? '' : '<p class="note">No saved code: nobody has typed in this room yet, or its code was deleted.</p>'}${shut}${who}`,
       );
@@ -248,7 +252,7 @@ ${vs.length ? `<table>${visitHead(false)}<tbody>${visitRows(vs, false)}</tbody><
 <p class="muted">${r.code[l].length.toLocaleString('en-US')} characters, ${r.code[l].split('\n').length} lines</p><pre>${esc(r.code[l])}</pre>`,
     ).join('\n');
     return page(
-      name || `Room ${key.slice(0, 12)}`,
+      name || called || `Room ${key.slice(0, 12)}`,
       `${header()}${madeNote}<h2>${title}</h2>${rename}
 <p class="muted">Key ${esc(key)}<br>Language ${esc(isLang(r.lang) ? LABEL[r.lang] : r.lang)} · last used ${when(r.at)} · generation ${esc(r.gen)}</p>${who}${blocks}${shut}`,
     );
@@ -311,7 +315,7 @@ ${blocks}
     const isNew = t.id == null;
     const action = isNew ? '/templates/new' : `/templates/${t.id}`;
     const areas = LANG_IDS.map(
-      (l) => `<label>${LABEL[l]} <span class="muted">(empty: the usual starter code)</span>
+      (l) => `<label><span>${LABEL[l]} <span class="muted">(empty: the usual starter code)</span></span>
 <textarea name="${l}" rows="14" maxlength="${MAX_CODE_CHARS}" spellcheck="false">${esc(t.code[l] ?? '')}</textarea></label>`,
     ).join('\n');
     const del = isNew
@@ -338,9 +342,10 @@ ${areas}
     return page(
       'New room',
       `${header()}<h2>New room</h2>
-<p class="muted">Makes a room with its code already saved, and gives you its link to send. The name shows only on this page.</p>
+<p class="muted">Makes a room with its code already saved, and gives you its link to send. Both names can be changed later: the interview’s in the room, with your own link to it, and this page’s here.</p>
 <form class="block" action="/new" method="post">
-<label>Name <input name="name" maxlength="${MAX_NAME}" placeholder="e.g. Alex, backend, Dec 16"></label>
+<label><span>Interview name <span class="muted">(optional; everyone in the room sees it)</span></span> <input name="title" maxlength="${MAX_TITLE}" placeholder="e.g. Sam’s interview"></label>
+<label><span>Name on this page <span class="muted">(optional; only this page shows it)</span></span> <input name="name" maxlength="${MAX_NAME}" placeholder="e.g. Alex, backend, Dec 16"></label>
 <label>Template <select name="template">${options}</select></label>
 <label>Language, with no template ${langSelect(DEFAULT_LANG)}</label>
 <label>Closes by itself after <select name="closeAfter">${CLOSE_AFTER_MIN.map((m) => `<option value="${m}"${m === DEFAULT_CLOSE_AFTER_MIN ? ' selected' : ''}>${afterLabel(m)}</option>`).join('')}<option value="0">Never: close it yourself</option></select></label>
@@ -389,7 +394,7 @@ ${areas}
       if (after !== 0 && !CLOSE_AFTER_MIN.includes(after)) return problem(400, 'Not made', 'Pick when the room closes.');
       let id, key;
       try {
-        ({ id, key } = relay.createRoom({ lang, code: t ? t.code : {}, name: cleanName(form.get('name')), closes: after ? Date.now() + after * 60_000 : null }));
+        ({ id, key } = relay.createRoom({ lang, code: t ? t.code : {}, name: cleanName(form.get('name')), title: cleanTitle(form.get('title')), closes: after ? Date.now() + after * 60_000 : null }));
       } catch (err) {
         if (err.message === 'full') return problem(507, 'Full', 'The saved code has reached its size limit, so no room can be added.');
         if (err.message === 'too-big') return problem(400, 'Too big', 'That template has more code than a room may save.');
@@ -411,7 +416,7 @@ ${areas}
       const key = m[1];
       store.setName(key, cleanName(form.get('name')), Date.now());
       // A room with nothing left to show (no code, visits or name) has no page: back to the list.
-      return [303, store.get(key) || store.visits(key).length || store.nameOf(key) || store.closedAt(key) != null ? `/room/${key}` : '/'];
+      return [303, store.get(key) || store.visits(key).length || store.nameOf(key) || store.titleOf(key) || store.closedAt(key) != null ? `/room/${key}` : '/'];
     }
     return problem(404, 'Not found', 'Not found.');
   };
@@ -460,7 +465,7 @@ ${areas}
         const m = ROOM_IN_LINK.exec((url.searchParams.get('u') || '').trim());
         if (!m) return send(400, page('Not a link', `${header()}<p class="note">That doesn’t look like a room link (…/r/&lt;room id&gt;).</p>`));
         const key = roomKey(m[1]);
-        if (!store.get(key) && !store.visits(key).length && !store.nameOf(key) && store.closedAt(key) == null) {
+        if (!store.get(key) && !store.visits(key).length && !store.nameOf(key) && !store.titleOf(key) && store.closedAt(key) == null) {
           return send(404, page('Not found', `${header()}<p class="note">Nothing for room <code>${esc(m[1])}</code> (key <code>${key.slice(0, 12)}</code>): no saved code, and nobody in the visit log.</p>`));
         }
         return redirect(`/room/${key}`);

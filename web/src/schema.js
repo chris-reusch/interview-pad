@@ -36,6 +36,17 @@ export const MAX_SV_CHARS = 6000;
  * About 1,500 lines; interview code is rarely a tenth of it. */
 export const MAX_CODE_CHARS = 50_000;
 
+/** A room's name, which its maker gives it and everyone in the room sees, has at most this many characters. */
+export const MAX_TITLE = 80;
+
+/**
+ * A room's name as it's kept and shown: one line, trimmed, at most MAX_TITLE characters ('' is no name).
+ * Control characters and halves of characters go, and so do the marks that make text run the other way:
+ * they would turn around what's next to the name, too.
+ */
+export const cleanTitle = (s) =>
+  [...String(s ?? '').slice(0, 10 * MAX_TITLE).replace(/[\s\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]+/gu, ' ').trim()].slice(0, MAX_TITLE).join('').trimEnd();
+
 /** Room ids, room keys and template ids are made of these 32 characters (no 0/o, 1/l). */
 export const ID_ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789';
 /** A room's key: 24 of those characters (120 bits). Whoever has it may close the room (relay.mjs). */

@@ -1,8 +1,9 @@
 // The private page in a real browser (headless Chromium from the Playwright cache): its forms are
 // taken (a browser's form POST has to pass the page's own Origin check, which the unit tests can only
-// fake), a template is added and given code in all four languages, a named room is made from it, the
-// link the page gives opens that room with the template's code in each language, the room is renamed
-// and found by its name, and the template is deleted. Also: a POST from another site is refused, even with a browser's own form.
+// fake), a template is added and given code in all four languages, a room is made from it, with a name for
+// everyone in it and another only for this page, the link the page gives opens that room with the template's
+// code in each language, the room is renamed and found by its name, and the template is deleted.
+// Also: a POST from another site is refused, even with a browser's own form.
 // Then closing rooms: the interviewer's own link (with the room's key) lets their page close the room,
 // which sends the candidate out and keeps the code for that key alone (this page can't show it); and the
 // page's own Close room form closes another.
@@ -100,6 +101,7 @@ try {
   // 3. A named room from it; the page shows its link this once.
   await page.goto(`${priv}/templates`);
   await page.click('a:has-text("New room from it")');
+  await page.fill('input[name=title]', 'Interview with Sam');
   await page.fill('input[name=name]', 'Alex, backend');
   assert.equal(await page.inputValue('select[name=template]'), String(tid));
   await page.click('button:has-text("Make the room")');
@@ -111,6 +113,7 @@ try {
   const ownKey = new RegExp(`^${pub}/r/${id}#key=([a-z2-9]{24})$`).exec(ownLink)?.[1];
   assert.ok(ownKey && roomOfKey(ownKey) === id, ownLink);
   assert.match(await page.textContent('h2'), /Alex, backend/);
+  assert.match(await page.textContent('body'), /In the room it’s called “Interview with Sam”/);
   log(`a room named “Alex, backend” was made from it; its link: ${link}, and the interviewer’s own, with the room’s key`);
 
   // 4. Someone opens that link: the template's code is there.
@@ -131,7 +134,10 @@ try {
   await waitCode(guest, cc);
   await guest.selectOption('#lang', 'python');
   await waitCode(guest, code);
-  log('opening the link (after giving a name) shows the template’s code, saved, in Python, JavaScript, Rust and C++');
+  // It's called what the page said everyone in it would see; this page's own name for it is nowhere there.
+  assert.equal(await guest.innerText('#room-name'), 'Interview with Sam');
+  assert.ok(!(await guest.evaluate(() => document.documentElement.outerHTML + JSON.stringify(localStorage))).includes('Alex, backend'));
+  log('opening the link (after giving a name) shows the template’s code, saved, in Python, JavaScript, Rust and C++, and the room’s name');
 
   // 5. The visit is on the room's page; rename it; find it by its new name.
   await page.goto(`${priv}/room/${roomKey(id)}`);
@@ -141,9 +147,12 @@ try {
   await page.click('form[action$="/name"] button');
   await page.waitForURL(new RegExp(`/room/${roomKey(id)}$`));
   assert.match(await page.textContent('h2'), /Alex, backend, round 2/);
-  await page.goto(`${priv}/?q=round+2`);
-  assert.match(await page.textContent('table'), /Alex, backend, round 2/);
-  log('the visit shows on the room’s page; the room was renamed and found by its name');
+  assert.equal(await guest.innerText('#room-name'), 'Interview with Sam');
+  for (const q of ['round+2', 'with+sam']) {
+    await page.goto(`${priv}/?q=${q}`);
+    assert.match(await page.textContent('table'), /Alex, backend, round 2 “Interview with Sam”/);
+  }
+  log('the visit shows on the room’s page; the room was renamed there, and found by either name');
 
   // 6. Another site's form can't add a template.
   const evilPage = await ctx.newPage();
@@ -175,6 +184,13 @@ try {
   assert.equal(host.url(), link);
   assert.equal(await host.isVisible('#close-room'), true);
   assert.equal(await guest.isVisible('#close-room'), false);
+  // The key names the room, too: Alex's page and this one show the new name.
+  await host.click('#room-name button');
+  await host.fill('#rename-input', 'Second interview');
+  await host.keyboard.press('Enter');
+  await guest.waitForFunction(() => document.getElementById('room-name').textContent === 'Second interview');
+  await page.goto(`${priv}/room/${roomKey(id)}`);
+  assert.match(await page.textContent('body'), /In the room it’s called “Second interview”/);
   await host.click('#close-room');
   await host.click('#close-confirm');
   await guest.waitForSelector('#closed:not([hidden])');
@@ -187,7 +203,7 @@ try {
   const closedPage = await page.textContent('body');
   assert.match(closedPage, /Closed/);
   assert.match(closedPage, /Its code is kept, sealed with the room’s key/);
-  assert.ok(!closedPage.includes(code.split('\n')[0]));
+  assert.ok(!closedPage.includes(code.split('\n')[0]) && !closedPage.includes('Second interview'));
   // The own link, opened anew (another browser), shows the interviewer the code the server kept.
   const laterCtx = await browser.newContext();
   const later = await laterCtx.newPage();
@@ -195,6 +211,7 @@ try {
   await later.goto(ownLink);
   await later.waitForSelector('#kept:not([hidden])');
   await waitCode(later, code);
+  assert.equal(await later.innerText('#room-name'), 'Second interview');
   await laterCtx.close();
   log('the interviewer’s own link let their page close the room: Alex was sent out, the code is kept sealed (the private page can’t show it), and the own link shows it again in any browser');
 

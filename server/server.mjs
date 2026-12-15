@@ -26,10 +26,12 @@
 //          closeAfter: minutes until the room closes by itself (CLOSE_AFTER_MIN; 0: never; default 120)
 // and for what a room's maker can do with the key that came with it (relay.mjs, "Closing"):
 //   POST   /api/rooms/close               {room, key}               -> {closed: true}
-//   POST   /api/rooms/code                {room, key}               -> {closed, saved, lang, code}
-//          a closed room's code (kept sealed, seal.mjs); gone if it wasn't kept
+//   POST   /api/rooms/code                {room, key}               -> {closed, saved, lang, code, title}
+//          a closed room's code (kept sealed, seal.mjs), and its name; gone if it wasn't kept
 //   POST   /api/rooms/forget              {room, key}               -> {deleted: true}   that code, for good
 //   POST   /api/rooms/time                {room, key}               -> {closes}   ADD_TIME_MIN more minutes
+//   POST   /api/rooms/title               {room, key, title}        -> {title}
+//          the name everyone in the room sees, as it's kept ("" takes it away)
 // Errors are {error}: bad 400, forbidden 403 (not this site's page, or not the room's key), gone 404,
 // conflict 409, too-big 413, quota/rate/slow 429, full 507.
 
@@ -45,7 +47,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { Relay, Bucket, CLOSE } from './relay.mjs';
 import { MemoryStore, SqliteStore, roomKey } from './store.mjs';
-import { PROTOCOL, MAX_SV_CHARS, ROOM_KEY_RE, ADD_TIME_MIN, MAX_AHEAD_MIN, decodeSv, roomOfKey } from '../web/src/schema.js';
+import { PROTOCOL, MAX_SV_CHARS, ROOM_KEY_RE, ADD_TIME_MIN, MAX_AHEAD_MIN, cleanTitle, decodeSv, roomOfKey } from '../web/src/schema.js';
 import { sealKey, unseal } from './seal.mjs';
 import { startAdmin } from './admin.mjs';
 import { LinkTemplates, TemplateError, TEMPLATE_ID_RE } from './templates.mjs';
@@ -73,7 +75,7 @@ export function addressKey(ip) {
 const ROOM_PAGE_RE = /^\/r\/[A-Za-z0-9_-]{6,64}\/?$/;
 const TEMPLATE_PAGE_RE = /^\/t\/(new|[a-km-np-z2-9]{16})\/?$/;
 const API_TEMPLATES_RE = /^\/api\/templates(?:\/([^/]+)(\/rooms)?)?\/?$/;
-const API_ROOMS_RE = /^\/api\/rooms\/(close|code|forget|time)\/?$/; // the room's id goes in the body, so no log has it
+const API_ROOMS_RE = /^\/api\/rooms\/(close|code|forget|time|title)\/?$/; // the room's id goes in the body, so no log has it
 const MAX_API_BODY = 1024 * 1024; // three languages at MAX_CODE_CHARS (50,000), as JSON at its worst
 const API_STATUS = { bad: 400, forbidden: 403, gone: 404, conflict: 409, 'too-big': 413, quota: 429, rate: 429, full: 507, error: 500 };
 
@@ -364,7 +366,7 @@ export async function startServer({
     if (!b) vendorUse.set(ip, (b = new Bucket(vendorBytesPerHour / 3600, vendorBytesPerHour)));
     return b.take(bytes);
   };
-  // API requests per address (templates, closing rooms): each reads the database, and most write it.
+  // API requests per address (templates, closing and naming rooms): each reads the database, and most write it.
   const apiUse = new Map();
   const apiOk = (ip) => {
     let b = apiUse.get(ip);
@@ -452,13 +454,21 @@ export async function startServer({
       const closed = store.closedAt(roomKey(room));
       const sealed = closed == null ? null : store.sealedCode(roomKey(room));
       if (!sealed) throw new TemplateError('gone');
-      const { lang, code, at } = unseal(key, sealed);
-      return { closed, saved: at, lang, code };
+      const { lang, code, at, title = '' } = unseal(key, sealed); // no title: sealed before rooms had them
+      return { closed, saved: at, lang, code, title };
     }
     if (action === 'forget') {
       if (!relay.forgetCode(room)) throw new TemplateError('gone');
       log('a closed room’s code was deleted with its key');
       return { deleted: true };
+    }
+    if (action === 'title') {
+      if (typeof body.title !== 'string') throw new TemplateError('bad');
+      if (!relay.titleQuota(ip)) throw new TemplateError('quota');
+      const title = cleanTitle(body.title);
+      const why = relay.setTitle(room, title);
+      if (why) throw new TemplateError(why);
+      return { title };
     }
     // time: ADD_TIME_MIN more minutes, and never more than MAX_AHEAD_MIN from now
     const closes = relay.closesOf(room);

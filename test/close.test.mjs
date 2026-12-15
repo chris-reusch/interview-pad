@@ -273,6 +273,49 @@ test('SqliteStore: closed rooms outlive a restart, and the file holds no room id
   assert.ok(!bytes.includes(id));
 });
 
+/** Is `text` anywhere in the database's files, in their free space too? */
+const inFile = (file, text) => ['', '-wal'].some((x) => fs.existsSync(file + x) && fs.readFileSync(file + x).includes(text));
+
+test('SqliteStore: what’s deleted leaves the file: a closed room’s code at once, the rest with the hourly expiry', async () => {
+  const file = path.join(tmp, 'deleted.db');
+  const s = await SqliteStore.open(file);
+  const code = (word) => ({ python: `${word} = 1\n`.repeat(300), javascript: null, rust: null, cpp: null });
+  const put = (name, at) => s.put({ id: roomKey(name), lang: 'python', code: code(name), at, gen: 'abcdefghijkm', sv: new Uint8Array([1]) });
+  for (const name of ['before', 'closing', 'idle', 'after']) put(name, name === 'idle' ? 1000 : 9000);
+  s.putLinkTemplate({ id: 't'.repeat(64), name: 'old_template', lang: 'python', code: code('in_template'), rev: 1, made: 1000, at: 1000 });
+  for (const word of ['closing', 'idle', 'in_template']) assert.ok(inFile(file, `${word} = 1`), word);
+
+  s.closeRoom(roomKey('closing'), 9500, new Uint8Array(400).fill(0x5a));
+  assert.ok(!inFile(file, 'closing = 1'));
+  assert.ok(inFile(file, 'Z'.repeat(400))); // what it was sealed into
+  assert.equal(s.dropSealed(roomKey('closing')), true);
+  assert.ok(!inFile(file, 'Z'.repeat(400)));
+
+  assert.equal(s.deleteLinkTemplate('t'.repeat(64)), true);
+  assert.equal(s.expire(5000), 1);
+  for (const word of ['idle = 1', 'in_template = 1', 'old_template']) assert.ok(!inFile(file, word), word);
+  for (const name of ['before', 'after']) assert.equal(s.get(roomKey(name)).code.python, code(name).python);
+  s.close();
+});
+
+test('SqliteStore: a file from before that is written anew, once, without what was deleted from it', async () => {
+  const file = path.join(tmp, 'leftovers.db');
+  const row = (name) => ({ id: roomKey(name), lang: 'python', code: { python: `${name} = 1\n`.repeat(300), javascript: null, rust: null, cpp: null }, at: 1000, gen: 'abcdefghijkm', sv: new Uint8Array([1]) });
+  let s = await SqliteStore.open(file);
+  s.db.exec('PRAGMA secure_delete = OFF; PRAGMA user_version = 0'); // as an older version left it
+  for (const name of ['kept_room', 'old_room', 'third_room']) s.put(row(name));
+  s.closeRoom(roomKey('old_room'), 2000, new Uint8Array([1]));
+  s.close();
+  assert.ok(inFile(file, 'old_room = 1'));
+
+  s = await SqliteStore.open(file);
+  assert.ok(!inFile(file, 'old_room = 1'));
+  assert.deepEqual(['kept_room', 'third_room'].map((n) => s.get(roomKey(n)).code.python), ['kept_room', 'third_room'].map((n) => row(n).code.python));
+  assert.equal(s.closedAt(roomKey('old_room')), 2000);
+  assert.equal(Number(s.db.prepare('PRAGMA user_version').get().user_version), 1);
+  s.close();
+});
+
 // ---------------------------------------------------------------- the relay and the API
 
 test('closing with the key: everyone in the room is sent away (4010), its link opens nothing, and only the key reads its code', async () => {
@@ -305,7 +348,7 @@ test('closing with the key: everyone in the room is sent away (4010), its link o
     // The code, with the key; nobody else gets it, whatever they send.
     const code = await api('code', { room: id, key });
     assert.equal(code.status, 200);
-    assert.deepEqual(code.body, { closed: closedAt, saved: code.body.saved, lang: 'rust', code: { python: 'print("q1")\n', javascript: null, rust: 'fn main() { println!("q1"); }\n', cpp: null } });
+    assert.deepEqual(code.body, { closed: closedAt, saved: code.body.saved, lang: 'rust', code: { python: 'print("q1")\n', javascript: null, rust: 'fn main() { println!("q1"); }\n', cpp: null }, title: '' });
     assert.ok(code.body.saved <= closedAt);
     for (const body of [{ room: id, key: newKey() }, { room: id }, { key }, {}]) assert.equal((await api('code', body)).status, 403);
     assert.equal((await api('code', { room: id, key }, { Origin: 'https://evil.example' })).status, 403);

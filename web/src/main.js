@@ -7,8 +7,9 @@
 // (runner.js; all three languages) and the output goes into the document, so everyone sees it. The
 // server saves the code (saving.js), and each browser keeps a copy of the whole document in
 // localStorage, so a refresh, or everyone leaving, loses nothing. Whoever made a room has its key (ui.js)
-// and can close it for good after the interview (relay.mjs), and a room made from a template closes by
-// itself when its time is up: then nobody can open it again, and only the key reads its code.
+// and can name it, for everyone in it to see, and close it for good after the interview (relay.mjs); a room made
+// from a template closes by itself when its time is up. Nobody can open a closed room again, and only the key
+// reads its code.
 
 import * as Y from 'yjs';
 import { Awareness } from 'y-protocols/awareness';
@@ -16,18 +17,19 @@ import { RelayProvider } from './provider.js';
 import { Runner, TIME_LIMIT_MS } from './runner.js';
 import { createEditor } from './editor.js';
 import { LANGS, isLang, langOf, seed } from './langs.js';
-import { MAX_CODE_CHARS, ROOM_KEY_RE, ADD_TIME_MIN, roomOfKey, restoreUpdate, codeHash } from './schema.js';
+import { MAX_CODE_CHARS, ROOM_KEY_RE, ADD_TIME_MIN, cleanTitle, roomOfKey, restoreUpdate, codeHash } from './schema.js';
 import { RoomSaving, parseCopy, formatCopy, codeState } from './saving.js';
 import { RUSTC_VERSION, CLANG_LABEL } from './versions.js';
 import { RUST_BUILD_NOTE } from './rust-util.js';
 import { CPP_BUILD_NOTE } from './cpp-util.js';
 import { addItem, sectionState } from './history.js';
-import { $, MOD, store, cleanName, randomId, el, toast, hideToast, recentRooms, remember, ago, clockTime, keyOf, keepKey, forgetRoom } from './ui.js';
+import { $, MOD, store, cleanName, randomId, el, toast, hideToast, recentRooms, remember, noteTitle, titleError, ago, clockTime, keyOf, keepKey, forgetRoom } from './ui.js';
 import { TEMPLATE_PATH, templatePage, recentTemplates } from './template-page.js';
 
 const ROOM_PATH = /^\/r\/([A-Za-z0-9_-]{6,64})\/?$/;
 const COLORS = ['#3e63dd', '#e5484d', '#30a46c', '#f76b15', '#8e4ec6', '#0d9488', '#d6409f', '#a16207'];
 const HEX = /^#[0-9a-fA-F]{6}$/;
+const wantedTitle = (roomId) => `ip:title:${roomId}`; // sessionStorage: a room's name from the start page (syncTitle)
 
 /**
  * Ask for a name in the modal dialog. With `optional`, Esc cancels and this resolves to null; so does
@@ -90,14 +92,18 @@ function landing() {
     // The room's id comes from a key that only this browser keeps: the key closes the room later.
     const key = randomId(24);
     const room = roomOfKey(key);
+    const title = cleanTitle($('start-title').value);
     keepKey(room, key);
     store.set(`ip:host:${room}`, '1');
-    remember(room);
+    remember(room, title);
+    try {
+      if (title) sessionStorage.setItem(wantedTitle(room), title);
+    } catch {}
     location.assign(`/r/${room}`);
   });
 
   const items = [];
-  for (const { r, t, c } of recentRooms()) {
+  for (const { r, t, c, n } of recentRooms()) {
     if (!/^[A-Za-z0-9_-]{6,64}$/.test(r)) continue;
     const copy = parseCopy(store.get(`ip:doc:${r}`));
     if (!copy) continue;
@@ -118,6 +124,7 @@ function landing() {
     items.push(
       el('li', {},
         el('a', { href: `/r/${r}` },
+          n ? el('span', { class: 'tname' }, cleanTitle(n)) : null,
           el('code', { class: 'preview' }, preview.slice(0, 60) || '(empty)'),
           el('span', { class: 'meta' }, `${label ? `${label} · ` : ''}${started ? 'started' : 'joined'} · ${ago(t)}${c ? ' · closed' : ''}`),
         ),
@@ -190,7 +197,7 @@ async function room(roomId) {
     clearTimeout(saveTimer);
     saveTimer = null;
     if (!saving.settled || closed) return; // nothing of the room here yet (keep the copy there is), or nothing to keep
-    if (store.set(`ip:doc:${roomId}`, formatCopy(saving.gen, doc))) remember(roomId);
+    if (store.set(`ip:doc:${roomId}`, formatCopy(saving.gen, doc))) remember(roomId, title);
   };
   doc.on('update', () => (saveTimer ??= setTimeout(save, 1000)));
   addEventListener('pagehide', save);
@@ -250,11 +257,13 @@ async function room(roomId) {
       if (closed) return false;
       const go = saving.onHello(hello);
       setCloses(hello.closes);
+      syncTitle(cleanTitle(hello.title));
       render();
       return go;
     },
     onControl: (msg) => {
       if (msg.t === 'closes') setCloses(msg.at);
+      if (msg.t === 'title') setTitle(cleanTitle(msg.title));
       saving.onControl(msg);
     },
   });
@@ -723,13 +732,13 @@ async function room(roomId) {
     );
   });
 
-  /** POST /api/rooms/<action> with this room's key: { ok, status, body }, or null when the server can't be reached. */
-  async function roomApi(action) {
+  /** POST /api/rooms/<action> with this room's key (and `more`): { ok, status, body }, or null when the server can't be reached. */
+  async function roomApi(action, more = {}) {
     try {
       const res = await fetch(`/api/rooms/${action}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ room: roomId, key: keyOf(roomId) }),
+        body: JSON.stringify({ room: roomId, key: keyOf(roomId), ...more }),
         cache: 'no-store',
       });
       return { ok: res.ok, status: res.status, body: await res.json().catch(() => null) };
@@ -747,6 +756,85 @@ async function room(roomId) {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }
+
+  // ---- the room's name (relay.mjs, "Its title"): everyone sees it; whoever has the key gives it
+  let title = recentRooms().find((x) => x.r === roomId)?.n ?? ''; // as this browser last saw it, until the server says
+  let titleDrawn = null;
+  const renameDlg = $('rename-dialog');
+  // A name from the start page, which the server hasn't taken yet (it takes one only for a room that has someone in it).
+  let wanted = '';
+  try {
+    wanted = cleanTitle(sessionStorage.getItem(wantedTitle(roomId)));
+  } catch {}
+  function setTitle(now) {
+    title = now;
+    noteTitle(roomId, title);
+    showTitle();
+  }
+  function showTitle() {
+    const mine = !closed && !!keyOf(roomId);
+    const key = JSON.stringify([title, mine]);
+    if (key === titleDrawn) return; // nothing new: a button replaced under the pointer would swallow a click
+    titleDrawn = key;
+    const e = $('room-name');
+    e.hidden = !title && !mine;
+    $('room').classList.toggle('named', !e.hidden);
+    e.title = title;
+    e.replaceChildren(
+      !mine ? title
+      : el('button', { class: title ? null : 'unnamed', type: 'button', title: `${title ? `Rename “${title}”` : 'Name this room'}. Everyone in the room sees its name; only you can change it.`, onclick: openRename },
+          el('span', {}, title || 'Name this room')),
+    );
+    document.title = title ? `${title} · Interview Pad` : 'Interview Pad';
+    if (!name) $('name-title').textContent = title ? `Join “${title}”` : 'Join the interview';
+  }
+  function doneWanting() {
+    wanted = '';
+    try {
+      sessionStorage.removeItem(wantedTitle(roomId));
+    } catch {}
+  }
+  /** On each connection: the name the server has for the room (`theirs`), or else the start page's, which it gets now. */
+  async function syncTitle(theirs) {
+    setTitle(theirs || wanted);
+    if (!wanted) return;
+    if (theirs) return doneWanting();
+    const r = await roomApi('title', { title: wanted });
+    if (!r) return; // can't be reached: the next connection tries again
+    if (!r.ok) {
+      setTitle('');
+      toast(titleError(r));
+    }
+    doneWanting();
+  }
+  function openRename() {
+    $('rename-title').textContent = title ? 'Rename this room' : 'Name this room';
+    $('rename-input').value = title;
+    $('rename-error').hidden = true;
+    renameDlg.showModal();
+    $('rename-input').select();
+  }
+  $('rename-cancel').addEventListener('click', () => renameDlg.close());
+  $('rename-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const next = cleanTitle($('rename-input').value);
+    if (next === title && !wanted) return renameDlg.close();
+    const btn = $('rename-submit');
+    btn.disabled = true;
+    const r = await roomApi('title', { title: next });
+    btn.disabled = false;
+    if (!r?.ok) {
+      // "gone" isn't "closed" here, which this page would have heard: the server has no such room because nobody is
+      // connected to it just now, this page included, and nothing in it was ever saved.
+      $('rename-error').textContent = r?.body?.error === 'gone' ? 'Not connected to the room just now. Try again in a moment.' : titleError(r);
+      return void ($('rename-error').hidden = false);
+    }
+    doneWanting();
+    setTitle(cleanTitle(r.body?.title));
+    renameDlg.close();
+  });
+  title = wanted || cleanTitle(title);
+  showTitle();
 
   // ---- closing by itself (relay.mjs): everyone sees when; whoever has the key can add time
   let closesAt = null;
@@ -809,10 +897,11 @@ async function room(roomId) {
     naming.abort();
     provider.destroy();
     saving.stop();
-    if (closeDlg.open) closeDlg.close();
+    for (const dlg of [closeDlg, renameDlg]) if (dlg.open) dlg.close();
     closeBtn.hidden = true;
     $('copy-link').hidden = true;
     showCloses();
+    showTitle();
     runner.stop(); // nothing runs in a closed room, so nothing needs loading
     for (const um of undo.values()) um.clear(); // undo would change the code here, and nowhere else now
     if (!keyOf(roomId)) {
@@ -837,6 +926,7 @@ async function room(roomId) {
         const lang = isLang(r.body.lang) ? r.body.lang : 'python';
         Y.applyUpdate(doc, restoreUpdate('closedroom00', { lang, code: r.body.code }).update, 'kept');
         if (doc.getText(LANGS[lang].key).length === 0) seed(doc, lang);
+        setTitle(cleanTitle(r.body.title));
         viewing = true;
         $('room').classList.add('archived');
         render();

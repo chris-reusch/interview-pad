@@ -81,15 +81,48 @@ export function recentRooms() {
   }
 }
 
-/** Put a room at the top of this browser's list, and forget the ones that fall off the end. */
-export function remember(room) {
-  const list = [{ r: room, t: Date.now() }, ...recentRooms().filter((x) => x.r !== room)];
+/**
+ * Put a room at the top of this browser's list, with its name (`title`; left out: the one the list has),
+ * and forget the ones that fall off the end.
+ */
+export function remember(room, title = recentRooms().find((x) => x.r === room)?.n) {
+  const list = [{ r: room, t: Date.now(), ...(title ? { n: title } : {}) }, ...recentRooms().filter((x) => x.r !== room)];
   for (const old of list.slice(KEEP_ROOMS)) {
     store.del(`ip:doc:${old.r}`);
     store.del(`ip:host:${old.r}`);
   }
   store.set('ip:rooms', JSON.stringify(list.slice(0, KEEP_ROOMS)));
 }
+
+/**
+ * Change what this browser's lists say of room `room`: the recent rooms, and on the template pages the rooms
+ * made from each (template-page.js). `edit` gives the room's new entry, or null to take it out.
+ */
+function editEntries(room, edit) {
+  const lists = ['ip:rooms'];
+  try {
+    for (let i = 0; i < localStorage.length; i++) if (localStorage.key(i).startsWith('ip:tplrooms:')) lists.push(localStorage.key(i));
+  } catch {}
+  for (const k of lists) {
+    try {
+      const list = JSON.parse(store.get(k) || '[]');
+      if (!Array.isArray(list) || !list.some((x) => x?.r === room)) continue;
+      store.set(k, JSON.stringify(list.map((x) => (x?.r === room ? edit(x) : x)).filter(Boolean)));
+    } catch {}
+  }
+}
+
+/** Room `room` is called `title` now ('': it has no name), in this browser's lists too. */
+export function noteTitle(room, title) {
+  editEntries(room, ({ n, ...rest }) => (title ? { ...rest, n: title } : rest));
+}
+
+/** Why a room didn't get its name: `r` is the server's answer, with its { error } in `body`, or null when it can't be reached. */
+export const titleError = (r) =>
+  !r ? 'Can’t reach the server. Try again in a moment.'
+  : r.body?.error === 'quota' ? 'Too many rooms named from your network in the last hour. Try again later.'
+  : r.body?.error === 'gone' ? 'This room is closed.'
+  : 'The name wasn’t saved. Try again in a moment.';
 
 /** This browser's keys to the rooms it made: { room: { k: key, t: when } }. */
 function roomKeys() {
@@ -126,21 +159,12 @@ export function forgetRoom(room, { keep = false } = {}) {
   }
   store.del(`ip:doc:${room}`);
   store.del(`ip:host:${room}`);
-  store.set('ip:rooms', JSON.stringify(recentRooms().filter((x) => x.r !== room)));
+  editEntries(room, () => null);
   const keys = roomKeys();
   if (keys[room]) {
     delete keys[room];
     store.set('ip:keys', JSON.stringify(keys));
   }
-  // The template pages' lists of the rooms made from them (template-page.js).
-  try {
-    for (let i = localStorage.length - 1; i >= 0; i--) {
-      const k = localStorage.key(i);
-      if (!k?.startsWith('ip:tplrooms:')) continue;
-      const list = JSON.parse(localStorage.getItem(k) || '[]');
-      if (Array.isArray(list) && list.some((x) => x?.r === room)) localStorage.setItem(k, JSON.stringify(list.filter((x) => x?.r !== room)));
-    }
-  } catch {}
 }
 
 /** "3:45 PM", or "Dec 15, 9:00 AM" when it isn't today. */

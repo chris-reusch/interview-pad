@@ -1,5 +1,6 @@
 // End-to-end check in real browsers (headless Chromium from the Playwright cache). Three people share a
-// room: live edits both ways (including at the same time); either side presses Run and the code runs
+// room, which its maker named on the start page and renames, for everyone in it: live edits both ways
+// (including at the same time); either side presses Run and the code runs
 // in their own browser while the output reaches everyone, and the console keeps the earlier runs;
 // tracebacks, stdin (and folding its box away), streaming output, Stop from the other side, packages,
 // the worker sandbox, two Runs at once; then
@@ -11,12 +12,12 @@
 // and a Rust room whose language and code arrive in one go (a reload, a newcomer) showing its code once;
 // a first person who hasn't given a name, or whose page is asleep, not holding up the next one;
 // then a room closed after the interview: the candidate sent out and their browser forgetting it, the
-// link dead, and the code kept for the interviewer alone (sealed on the server, shown read-only).
+// link dead, and the code and the room's name kept for the interviewer alone (sealed on the server, shown read-only).
 //
 // Needs `npm run build` first, internet access (Pyodide comes from jsDelivr first), and the /vendor/
 // folder (`node scripts/vendor.mjs ~/interview-pad/vendor`; VENDOR_DIR says where, if elsewhere).
 //   node test/e2e.mjs [--shots DIR] [--headed] [--url https://deployed.example]
-// --url tests a running deployment instead of starting a server here.
+// --url tests a running deployment instead of starting a server here, and closes the rooms it opened there.
 // Set CHROME=/path/to/chrome to use a different browser binary.
 
 import { chromium } from 'playwright-core';
@@ -99,6 +100,11 @@ const runs = (page) =>
 const status = (page) => page.$eval('#run-status', (e) => e.textContent);
 const hint = (page) => page.$eval('#run-hint', (e) => e.textContent);
 const people = (page) => page.$$eval('#people .pname', (els) => els.map((e) => e.textContent));
+/** The room's name at the top, as `page` shows it: '' when there's none to see, and whether clicking it renames the room. */
+const roomName = (page) =>
+  page.$eval('#room-name', (e) => ({ text: e.checkVisibility() ? e.innerText : '', mine: !!e.querySelector('button'), tab: document.title }));
+const waitRoomName = (page, text) =>
+  page.waitForFunction((t) => { const e = document.querySelector('#room-name'); return (e.hidden ? '' : e.textContent) === t; }, text, { timeout: 10_000 });
 
 async function waitOutput(page, needle, timeout = 20_000) {
   await page.waitForFunction((n) => (document.querySelector('#output .run.newest .run-out')?.textContent ?? '').includes(n), needle, { timeout });
@@ -111,6 +117,25 @@ async function waitPeople(page, n) {
 }
 async function waitReady(page, timeout = 30_000) {
   await page.waitForFunction(() => !document.querySelector('#run').disabled, null, { timeout });
+}
+
+const made = []; // the rooms started here, with their keys: { room, key }
+/** Press Start on the start page, and wait for the room's page. */
+async function startRoom(page) {
+  await page.click('#start-form button[type=submit]');
+  await page.waitForURL(/\/r\/[a-z2-9]{12}$/);
+  const room = page.url().split('/').pop();
+  made.push({ room, key: await page.evaluate((r) => JSON.parse(localStorage.getItem('ip:keys'))[r].k, room) });
+}
+/** Close those rooms and delete their code, on a site that others use. */
+async function closeRooms(base) {
+  for (const body of made.map((m) => JSON.stringify(m))) {
+    for (const action of ['close', 'forget']) {
+      const r = await fetch(`${base}/api/rooms/${action}`, { method: 'POST', headers: { Origin: base, 'Content-Type': 'application/json' }, body });
+      assert.ok(r.ok || r.status === 404, `${action}: ${r.status}`); // 404: closed already, or nothing was typed in it
+    }
+  }
+  console.log(`the ${made.length} rooms opened on ${base} are closed, and their code is deleted`);
 }
 
 /** Set the code (as `who`), press Run (as `who`), wait until every page in `watch` shows that run's end. */
@@ -171,25 +196,27 @@ try {
   const pyReady = (page, timeout = 120_000) =>
     page.waitForFunction(() => /runs in your browser/.test(document.querySelector('#run-hint').textContent), null, { timeout });
 
-  // 1. Alice starts a room. (The landing page links the licenses of what the site is built from.)
+  // 1. Alice starts a room, and names it. (The landing page links the licenses of what the site is built from.)
   await host.goto(base + '/');
   const licenses = await host.evaluate(async (href) => (await fetch(href)).text(), await host.$eval('a[href="/licenses.txt"]', (a) => a.href));
   for (const part of ['yjs 13.', '@codemirror/view', 'Rust: LICENSE-MIT', 'LLVM and lld', 'Pyodide: LICENSE', 'CPython: LICENSE']) {
     assert.ok(licenses.includes(part), `licenses.txt names ${part}`);
   }
   await host.fill('#start-name', 'Alice');
-  await host.click('#start-form button[type=submit]');
-  await host.waitForURL(/\/r\/[a-z2-9]{12}$/);
+  await host.fill('#start-title', ' Sam’s  interview ');
+  await startRoom(host);
   const roomUrl = host.url();
   await host.waitForSelector('#editor .cm-content');
   await host.waitForFunction(() => /def main\(\):/.test(document.querySelector('#editor .cm-content').textContent));
   // Shared memory is on (the Rust compiler's threads need it), so the page is cross-origin isolated.
   assert.equal(await host.evaluate(() => crossOriginIsolated), true);
-  log(`Alice started ${roomUrl.replace(base, '')}; the starter code is in the editor; the page is cross-origin isolated`);
+  assert.deepEqual(await roomName(host), { text: 'Sam’s interview', mine: true, tab: 'Sam’s interview · Interview Pad' });
+  log(`Alice started “Sam’s interview”, ${roomUrl.replace(base, '')}; the starter code is in the editor; the page is cross-origin isolated`);
 
   // 2. Bob joins through the invite link and is asked for a name. Both browsers load Python.
   await guest.goto(roomUrl);
   await guest.waitForSelector('#name-dialog[open]');
+  await guest.waitForFunction(() => document.querySelector('#name-title').textContent === 'Join “Sam’s interview”', null, { timeout: 10_000 });
   await guest.fill('#name-input', 'Bob');
   await guest.click('#name-submit');
   await waitPeople(host, 2);
@@ -199,6 +226,36 @@ try {
   await pyReady(host);
   await pyReady(guest);
   log(`Bob joined: both see ${JSON.stringify(await people(host))} and the same code; Python ready in both ("${await hint(guest)}")`);
+
+  // 2a. Bob sees what the room is called, and only Alice can change it. He sees that at once, and a name is text
+  // whatever is in it. Without a name, there's nothing of it on his page.
+  assert.deepEqual(await roomName(guest), { text: 'Sam’s interview', mine: false, tab: 'Sam’s interview · Interview Pad' });
+  const rename = async (page, text) => {
+    await page.click('#room-name button');
+    await page.waitForSelector('#rename-dialog[open]');
+    await page.fill('#rename-input', text);
+    await page.click('#rename-submit');
+    await page.waitForSelector('#rename-dialog', { state: 'hidden' });
+  };
+  const markup = '<img src=x onerror="problems=1"><b>Round 1</b>';
+  await rename(host, markup);
+  await waitRoomName(guest, markup);
+  assert.deepEqual(await roomName(guest), { text: markup, mine: false, tab: `${markup} · Interview Pad` });
+  for (const page of [host, guest]) assert.equal(await page.$eval('#room-name', (e) => e.querySelectorAll('img, b').length), 0);
+  await rename(host, '  ');
+  await guest.waitForFunction(() => document.querySelector('#room-name').hidden, null, { timeout: 10_000 });
+  assert.deepEqual(await roomName(guest), { text: '', mine: false, tab: 'Interview Pad' });
+  assert.deepEqual(await roomName(host), { text: 'Name this room', mine: true, tab: 'Interview Pad' });
+  await rename(host, 'Alice & Bob');
+  await waitRoomName(guest, 'Alice & Bob');
+  // Esc leaves the name as it is.
+  await host.click('#room-name button');
+  assert.equal(await host.inputValue('#rename-input'), 'Alice & Bob');
+  await host.fill('#rename-input', 'Not this');
+  await host.keyboard.press('Escape');
+  await host.waitForSelector('#rename-dialog', { state: 'hidden' });
+  assert.equal((await roomName(host)).text, 'Alice & Bob');
+  log('Bob sees the room’s name, and each change Alice makes to it, as plain text; only Alice can rename the room');
 
   // 3. Live editing, both ways.
   const guestCode = 'print("hello from bob")\nprint(sum(range(10)))';
@@ -799,6 +856,7 @@ try {
   await host.waitForSelector('#editor .cm-content');
   await waitPeople(host, 2);
   await waitEditor(host, before);
+  assert.equal((await roomName(host)).text, 'Alice & Bob');
   assert.equal(await folded(host), true);
   await host.click('#stdin-toggle');
   await pyReady(host, 60_000);
@@ -864,6 +922,7 @@ try {
   const late = await lateCtx.newPage();
   watchPage(late, 'late');
   await late.goto(roomUrl);
+  await late.waitForFunction(() => document.querySelector('#name-title').textContent === 'Join “Alice & Bob”', null, { timeout: 10_000 });
   await late.fill('#name-input', 'Dave');
   await late.click('#name-submit');
   await waitEditor(late, savedCode);
@@ -871,7 +930,7 @@ try {
   assert.ok(await late.$('#stdin .cm-placeholder'), 'the Input box is empty (its placeholder shows)');
   assert.equal((await runs(late)).length, 0);
   await late.waitForFunction(() => document.querySelector('#save-state').textContent === 'Saved', null, { timeout: 10_000 });
-  log('everyone left; a new browser opened the link and got the saved code back from the server');
+  log('everyone left; a new browser opened the link and got the saved code, and the room’s name, back from the server');
 
   // 24. Alice comes back. Her browser's copy is from before the room started again from the saved
   // code, so she takes the room from Dave instead: the code once, not twice.
@@ -884,7 +943,14 @@ try {
   assert.equal(await readEditor(back), savedCode);
   await setEditor(back, savedCode + '\n# back again');
   await waitEditor(late, savedCode + '\n# back again');
-  log('Alice came back with her old copy: she got the room as it is, the code once, and edits flow');
+  assert.deepEqual(await roomName(back), { text: 'Alice & Bob', mine: true, tab: 'Alice & Bob · Interview Pad' });
+  // Her start page lists the room by its name.
+  const homePage = await hostCtx.newPage();
+  watchPage(homePage, 'host’s start page');
+  await homePage.goto(base + '/');
+  assert.match(await homePage.textContent('#recent-list li:first-child a'), /^Alice & Bob\S/);
+  await homePage.close();
+  log('Alice came back with her old copy: she got the room as it is, the code once, and edits flow; her start page lists it by its name');
 
   // 25. A Rust room, started by a browser whose Yjs client id is higher than the Rust starter code's.
   // A reload brings the room's language and its code back in one transaction (this browser's copy),
@@ -912,8 +978,7 @@ try {
     sessionStorage.setItem('e2e:high-id', '1');
   });
   await erin.fill('#start-name', 'Erin');
-  await erin.click('#start-form button[type=submit]');
-  await erin.waitForURL(/\/r\/[a-z2-9]{12}$/);
+  await startRoom(erin);
   const rustUrl = erin.url();
   const rustCode = LANGS.rust.template;
   await waitEditor(erin, rustCode);
@@ -962,8 +1027,7 @@ try {
   watchPage(ivo, 'ivo');
   await ivo.goto(base + '/');
   await ivo.fill('#start-name', 'Ivo');
-  await ivo.click('#start-form button[type=submit]');
-  await ivo.waitForURL(/\/r\/[a-z2-9]{12}$/);
+  await startRoom(ivo);
   await ivo.selectOption('#lang', 'cpp');
   assert.equal(await ivo.textContent('#filename'), 'main.cpp');
   await waitEditor(ivo, LANGS.cpp.template);
@@ -992,8 +1056,7 @@ try {
   watchPage(lou, 'lou');
   await lou.goto(base + '/');
   await lou.fill('#start-name', 'Lou');
-  await lou.click('#start-form button[type=submit]');
-  await lou.waitForURL(/\/r\/[a-z2-9]{12}$/);
+  await startRoom(lou);
   const quietUrl = lou.url();
   const quietCode = 'print("is anybody there?")';
   await waitEditor(lou, LANGS.python.template);
@@ -1072,8 +1135,8 @@ try {
   watchPage(grace, 'grace');
   await grace.goto(base + '/');
   await grace.fill('#start-name', 'Grace');
-  await grace.click('#start-form button[type=submit]');
-  await grace.waitForURL(/\/r\/[a-z2-9]{12}$/);
+  await grace.fill('#start-title', 'Interview with Henry');
+  await startRoom(grace);
   const closeUrl = grace.url();
   const closeId = closeUrl.split('/').pop();
   await grace.waitForFunction(() => /def main\(\):/.test(document.querySelector('#editor .cm-content').textContent));
@@ -1102,6 +1165,7 @@ try {
   assert.equal(await henry.isVisible('#room'), false);
   assert.equal(await henry.evaluate((k) => localStorage.getItem(k), `ip:doc:${closeId}`), null);
   assert.ok(!(await henry.evaluate(() => localStorage.getItem('ip:rooms') || '')).includes(closeId));
+  assert.ok(!(await henry.evaluate(() => document.title + JSON.stringify(localStorage))).includes('Interview with'));
   await grace.waitForFunction(() => /Room closed · only you can see this/.test(document.querySelector('#conn').textContent));
   await grace.waitForSelector('#kept:not([hidden])');
   assert.match(await grace.textContent('#kept-text'), /only you can see its code/);
@@ -1113,8 +1177,11 @@ try {
   assert.deepEqual([await holdsLock(grace), await holdsLock(henry)], [false, false]);
   assert.equal(await grace.isVisible('#close-room'), false);
   assert.ok((await grace.evaluate(() => localStorage.getItem('ip:keys') || '')).includes(closeId)); // her key stays
+  // The name stays too, but a closed room isn't renamed anymore.
+  assert.deepEqual(await roomName(grace), { text: 'Interview with Henry', mine: false, tab: 'Interview with Henry · Interview Pad' });
   if (server) {
     assert.equal(server.store.get(roomKey(closeId)), null);
+    assert.equal(server.store.titleOf(roomKey(closeId)), '');
     assert.ok(!Buffer.from(server.store.sealedCode(roomKey(closeId))).includes('my answer'));
   }
 
@@ -1128,14 +1195,19 @@ try {
   await ivy.waitForSelector('#closed:not([hidden])');
   assert.equal(await ivy.$('#name-dialog[open]'), null);
   assert.match(await ivy.textContent('#closed-text'), /Only the person who made the room can still see its code/);
-  // Grace comes back: her browser has the key, so the room's link shows her the code the server kept.
-  await grace.reload();
+  assert.ok(!(await ivy.evaluate(() => document.title + document.body.textContent)).includes('Interview with Henry'));
+  // Grace comes back: her browser has the key, so the room's link shows her the code and the name the server kept.
+  // (Her browser's own note of the name is taken away first.)
+  await grace.goto(base + '/');
+  await grace.evaluate(() => localStorage.setItem('ip:rooms', JSON.stringify(JSON.parse(localStorage.getItem('ip:rooms')).map(({ n, ...x }) => x))));
+  await grace.goto(closeUrl);
   await grace.waitForSelector('#kept:not([hidden])');
+  assert.deepEqual(await roomName(grace), { text: 'Interview with Henry', mine: false, tab: 'Interview with Henry · Interview Pad' });
   await grace.waitForFunction((a) => document.querySelector('#editor .cm-content').textContent.includes(a), answer);
   assert.match(await grace.textContent('#kept-text'), /^Closed .*only you can see its code/);
   assert.equal(await grace.isVisible('#run'), false); // nothing runs in a closed room
   await grace.goto(base + '/');
-  assert.match(await grace.textContent('#recent-list'), /closed/);
+  assert.match(await grace.textContent('#recent-list'), /^\s*Interview with Henry.*closed/);
   for (const c of [graceCtx, henryCtx, ivyCtx]) await c.close();
   log('Grace closed her room after the interview: Henry was sent out and his browser forgot it, the link opens nothing anymore, and only Grace still sees the code (sealed on the server)');
 
@@ -1164,5 +1236,11 @@ try {
   process.exitCode = 1;
 } finally {
   await browser.close();
+  if (remote) {
+    await closeRooms(base).catch((e) => {
+      console.error(`rooms opened on ${base} may still be open:`, e);
+      process.exitCode = 1;
+    });
+  }
   await server?.close();
 }

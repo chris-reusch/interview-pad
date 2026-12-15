@@ -177,10 +177,11 @@ input {
 .source { flex: none; display: inline-flex; margin-right: -8px; padding: 8px; border-radius: 8px; color: var(--muted); }
 .source:hover { background: var(--panel-2); color: var(--text); }
 .lede { margin: 14px 0 28px; font-size: 17px; line-height: 1.55; color: var(--muted); }
+.start { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px 12px; }
 .start label { display: block; margin-bottom: 6px; font-weight: 600; }
-.start-row { display: flex; gap: 8px; }
-.start-row input { flex: 1; }
-.start-row .btn { height: 38px; padding: 0 16px; font-size: 14px; }
+.start input { width: 100%; }
+.start-go { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 13px; }
+.start-go .btn { height: 38px; padding: 0 18px; font-size: 14px; }
 .how { margin: 28px 0 0; padding-left: 20px; line-height: 1.6; }
 .how li + li { margin-top: 6px; }
 .fine { margin-top: 18px; color: var(--muted); font-size: 13px; }
@@ -198,7 +199,8 @@ input {
   text-decoration: none;
 }
 .recent a:hover { background: var(--panel-2); }
-.recent .preview { font: 12.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent .preview { flex: 1; min-width: 0; font: 12.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent .tname + .preview { color: var(--muted); }
 .recent .meta { flex: none; color: var(--muted); font-size: 12px; }
 .recent .tname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -212,9 +214,9 @@ a.btn { text-decoration: none; }
 
 @media (max-width: 520px) {
   .landing { padding-top: 7vh; }
-  .start-row { flex-direction: column; }
-  .start-row input { flex: none; height: 38px; } /* a share of the column's height would be next to none */
-  .start-row .btn { justify-content: center; }
+  .start { grid-template-columns: minmax(0, 1fr); }
+  .start-go .btn { flex: 1 0 100%; justify-content: center; }
+  .recent .tname + .preview { display: none; } /* no room for both */
 }
 
 /* ---------- a template's page: the bookmark note, then one editor for the three languages' code */
@@ -255,6 +257,7 @@ a.btn { text-decoration: none; }
 .link-row { display: flex; gap: 8px; margin-top: 10px; max-width: 760px; }
 dialog .link-row + .dialog-text { margin-top: 14px; }
 .link-row input { flex: 1; height: 32px; font: 13px var(--mono); }
+.link-row input.plain { font: 14px var(--ui); }
 .tpl-rooms { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin-top: 10px; font-size: 12.5px; }
 .tpl-rooms ul { display: contents; }
 .tpl-rooms li { list-style: none; }
@@ -316,6 +319,47 @@ dialog .link-row + .dialog-text { margin-top: 14px; }
   text-decoration: none;
   letter-spacing: -0.01em;
 }
+
+/* the room's name, with a line between it and the site's; its maker's is a button that renames it */
+.room-name {
+  max-width: clamp(9em, 24vw, 24em);
+  padding-left: 12px;
+  border-left: 1px solid var(--border-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  unicode-bidi: isolate;
+  font: 600 14px/24px var(--ui);
+}
+.room-name:has(button) { padding-left: 4px; }
+.room-name button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.room-name button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate; }
+.room-name button::after { /* a pencil */
+  content: "";
+  flex: none;
+  width: 12px;
+  height: 12px;
+  background: var(--muted);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M11.3 1.3a1.8 1.8 0 0 1 2.5 0l.9.9a1.8 1.8 0 0 1 0 2.5l-8.9 8.9-4.3 1.2 1.2-4.3zM3.9 11.2l-.6 2 2-.6 6-6-1.4-1.4zm8.5-5.6 1.2-1.2a.3.3 0 0 0 0-.5l-1-1a.3.3 0 0 0-.4 0L11 4.2z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.room-name button:hover { background: var(--panel-2); }
+.room-name button:hover::after { background: var(--text); }
+.room-name button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.room-name button.unnamed { color: var(--muted); font-weight: 500; }
+@media (max-width: 1200px) { .room.named .brand span { display: none; } } /* the icon will do: the name needs the room */
 
 .conn {
   display: inline-flex;
@@ -531,12 +575,17 @@ dialog {
   box-shadow: var(--shadow);
 }
 dialog::backdrop { background: rgb(10 12 16 / 45%); backdrop-filter: blur(2px); }
-dialog h2 { font-size: 18px; margin-bottom: 14px; }
+dialog h2 { font-size: 18px; margin-bottom: 14px; overflow-wrap: anywhere; }
 dialog label { display: block; margin-bottom: 6px; color: var(--muted); font-size: 13px; }
 dialog input { width: 100%; }
 dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 dialog.wide { width: min(600px, calc(100vw - 32px)); }
 .dialog-text { margin: 0 0 4px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+dialog .dialog-text.gap { margin-top: 18px; }
+.dialog-note { margin: 6px 0 0; color: var(--ok); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.dialog-note:empty { display: none; }
+.dialog-note.bad, .dialog-error { color: var(--err); }
+.dialog-error { margin: 8px 0 0; font-size: 13px; line-height: 1.5; }
 
 .toast {
   position: fixed;
@@ -567,6 +616,7 @@ dialog.wide { width: min(600px, calc(100vw - 32px)); }
   .side-pane { grid-template-rows: auto minmax(160px, 36dvh) auto 120px; }
   .side-pane.stdin-folded { grid-template-rows: auto minmax(160px, 36dvh) auto; }
   .topbar { padding: 8px 12px; }
+  .room-name { max-width: calc(100% - 36px); } /* what the icon leaves of the first line */
   .pane-head { padding-left: 12px; flex-wrap: wrap; }
   .editor-pane .hint { order: 10; flex-basis: 100%; white-space: normal; }
   .room.kept { grid-template-rows: auto auto minmax(340px, 62dvh) auto; grid-template-areas: "top" "kept" "editor" "side"; }

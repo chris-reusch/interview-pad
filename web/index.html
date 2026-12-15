@@ -22,10 +22,17 @@
         in the same file, live, and the code runs in your own browsers.</p>
 
       <form id="start-form" class="start" autocomplete="on">
-        <label for="start-name">Your name</label>
-        <div class="start-row">
+        <div>
+          <label for="start-name">Your name</label>
           <input id="start-name" name="name" maxlength="40" autocomplete="name" placeholder="e.g. Sam" required>
+        </div>
+        <div>
+          <label for="start-title">Interview name <span class="muted">(optional)</span></label>
+          <input id="start-title" name="title" maxlength="80" autocomplete="off" placeholder="e.g. Sam’s interview">
+        </div>
+        <div class="start-go">
           <button type="submit" class="btn primary">Start an interview</button>
+          <span class="muted">Everyone in the room sees both names.</span>
         </div>
       </form>
 
@@ -50,7 +57,7 @@
 
       <!-- 90 days: ROOM_TTL_DAYS, a year: TEMPLATE_TTL_DAYS in server/server.mjs -->
       <p class="fine">The server hands out the page, passes edits between your browsers and saves each room’s
-        code (not its input or output) and each template, so their links open them again later, for anyone
+        name and code (not its input or output) and each template, so their links open them again later, for anyone
         who has the link. It also logs the internet address and browser of everyone who opens a room. A room
         nobody opens for 90 days is deleted, with its log; a template, after a year. The server never runs
         code; your browsers do.</p>
@@ -73,6 +80,7 @@
   <div id="room" class="room" hidden>
     <header class="topbar">
       <a class="brand" href="/" title="Interview Pad home"><img src="/favicon.svg" alt="" width="22" height="22"><span>Interview Pad</span></a>
+      <h1 id="room-name" class="room-name" hidden></h1>
       <span id="conn" class="conn" data-state="connecting" role="status">Connecting…</span>
       <ul id="people" class="people" aria-label="People in this room"></ul>
       <div class="spacer"></div>
@@ -175,8 +183,8 @@
     </section>
   </div>
 
-  <dialog id="room-dialog" class="wide" aria-labelledby="room-title">
-    <h2 id="room-title">Room ready: send its link to the candidate</h2>
+  <dialog id="room-dialog" class="wide" aria-labelledby="room-made">
+    <h2 id="room-made">Room ready: send its link to the candidate</h2>
     <p class="dialog-text">It starts with the template’s code as saved just now; changing the template later
       doesn’t change the room, and the room’s link doesn’t lead back to the template. Make a new room for each
       candidate.</p>
@@ -185,7 +193,13 @@
       <button id="room-copy" class="btn primary" type="button">Copy link</button>
     </div>
     <p id="room-closes" class="dialog-text"></p>
-    <p class="dialog-text">Your own link to the room carries its key: with it, any browser can close the room and
+    <label class="dialog-text gap" for="room-title-input">Give the room a name, if you like. Everyone in it sees the name.</label>
+    <div class="link-row">
+      <input id="room-title-input" class="plain" maxlength="80" autocomplete="off" placeholder="e.g. Sam’s interview">
+      <button id="room-title-save" class="btn" type="button">Name it</button>
+    </div>
+    <p id="room-title-note" class="dialog-note" role="status"></p>
+    <p class="dialog-text gap">Your own link to the room carries its key: with it, any browser can close the room and
       read its code once it’s closed. This browser keeps the key already; keep the link to yourself.</p>
     <div class="link-row">
       <input id="room-own" readonly spellcheck="false" aria-label="Your own link to the room, with its key">
@@ -208,6 +222,19 @@
       <button id="close-cancel" class="btn" type="button">Cancel</button>
       <button id="close-confirm" class="btn danger" type="button">Close room</button>
     </div>
+  </dialog>
+
+  <dialog id="rename-dialog" aria-labelledby="rename-title">
+    <form id="rename-form">
+      <h2 id="rename-title">Name this room</h2>
+      <label for="rename-input">Everyone in the room sees this name. Leave it empty for none.</label>
+      <input id="rename-input" maxlength="80" autocomplete="off" placeholder="e.g. Sam’s interview">
+      <p id="rename-error" class="dialog-error" role="alert" hidden></p>
+      <div class="actions">
+        <button id="rename-cancel" class="btn" type="button">Cancel</button>
+        <button id="rename-submit" class="btn primary" type="submit">Save</button>
+      </div>
+    </form>
   </dialog>
 
   <dialog id="name-dialog" aria-labelledby="name-title">

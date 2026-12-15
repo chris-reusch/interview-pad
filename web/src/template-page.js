@@ -8,13 +8,13 @@
 // of its code, and shows that room's link to send. The room doesn't lead back to the template, and
 // later changes to the template don't change rooms already made. The room closes by itself after the
 // time picked next to the button (two hours unless picked otherwise); this browser keeps the room's
-// key, which closes it sooner, adds time, and reads its code once it's closed.
+// key, which names it, closes it sooner, adds time, and reads its code once it's closed.
 
 import * as Y from 'yjs';
 import { createEditor } from './editor.js';
 import { LANGS, isLang, DEFAULT_LANG } from './langs.js';
-import { LANG_IDS, MAX_CODE_CHARS, ROOM_KEY_RE, CLOSE_AFTER_MIN, DEFAULT_CLOSE_AFTER_MIN, roomOfKey } from './schema.js';
-import { $, MOD, store, el, toast, remember, ago, clockTime, minutesLabel, keepKey } from './ui.js';
+import { LANG_IDS, MAX_CODE_CHARS, ROOM_KEY_RE, CLOSE_AFTER_MIN, DEFAULT_CLOSE_AFTER_MIN, cleanTitle, roomOfKey } from './schema.js';
+import { $, MOD, store, el, toast, remember, noteTitle, titleError, ago, clockTime, minutesLabel, keepKey } from './ui.js';
 
 export const TEMPLATE_PATH = /^\/t\/(new|[a-km-np-z2-9]{16})\/?$/;
 const ID_RE = /^[a-km-np-z2-9]{16}$/;
@@ -44,7 +44,7 @@ function forgetTemplate(id) {
   store.del(`ip:tplrooms:${id}`);
 }
 
-/** Rooms this browser made from template `id`, most recent first: [{ r, t }]. */
+/** Rooms this browser made from template `id`, most recent first: [{ r, t, c: when it closes, n: its name }]. */
 function templateRooms(id) {
   try {
     const list = JSON.parse(store.get(`ip:tplrooms:${id}`) || '[]');
@@ -54,14 +54,18 @@ function templateRooms(id) {
   }
 }
 
-/** One API request. Resolves to { status, body } (body: the JSON reply, or null); rejects when offline. */
-async function api(method, path, body) {
+/**
+ * One API request. Resolves to { status, body } (body: the JSON reply, or null); rejects when offline.
+ * `keepalive`: it arrives even if the page is left meanwhile (at most 64 KB).
+ */
+async function api(method, path, body, { keepalive = false } = {}) {
   const write = method !== 'GET';
   const res = await fetch(path, {
     method,
     headers: write ? { 'Content-Type': 'application/json' } : {},
     body: write ? JSON.stringify(body ?? {}) : undefined,
     cache: 'no-store',
+    keepalive,
   });
   let data = null;
   try {
@@ -385,9 +389,9 @@ export async function templatePage(param) {
     const list = id ? templateRooms(id) : [];
     $('tpl-rooms').hidden = !list.length;
     $('tpl-rooms-list').replaceChildren(
-      ...list.map(({ r, t, c }) =>
+      ...list.map(({ r, t, c, n }) =>
         el('li', {},
-          el('a', { href: `/r/${r}`, title: `Open the room (${roomLink(r)})` }, `Room ${r.slice(0, 4)}…`),
+          el('a', { href: `/r/${r}`, title: `Open the room (${roomLink(r)})` }, cleanTitle(n) || `Room ${r.slice(0, 4)}…`),
           el('span', { class: 'muted' }, ` made ${ago(t)}${Number.isFinite(c) ? (c > Date.now() ? `, closes ${clockTime(c)}` : ', closed') : ''} `),
           el('button', { class: 'btn small', type: 'button', title: 'Copy this room’s link, to send to the candidate', onclick: () =>
             copy(roomLink(r), 'Room link copied. Send it to the candidate.', 'Copy this room’s link and send it to the candidate:') }, 'Copy link'),
@@ -431,8 +435,12 @@ export async function templatePage(param) {
     }
   });
 
+  let made = null; // the room the dialog shows: { room, key, title }
   function roomMade(room, key, closes, after) {
     const dlg = $('room-dialog');
+    made = { room, key, title: '' };
+    $('room-title-input').value = '';
+    $('room-title-note').textContent = '';
     $('room-link').value = roomLink(room);
     $('room-open').href = `/r/${room}`;
     $('room-closes').textContent = closes
@@ -444,6 +452,34 @@ export async function templatePage(param) {
     dlg.showModal();
     $('room-copy').focus();
   }
+
+  // Naming the room: on the button, on Enter, or on leaving the box, so a name typed just before opening the room
+  // counts too.
+  const note = (text, bad = false) => {
+    $('room-title-note').textContent = text;
+    $('room-title-note').classList.toggle('bad', bad);
+  };
+  async function nameRoom() {
+    const { room, key, title: was } = made;
+    const title = cleanTitle($('room-title-input').value);
+    if (!key || title === was) return;
+    made.title = title;
+    note('');
+    let r = null;
+    try {
+      r = await api('POST', '/api/rooms/title', { room, key, title }, { keepalive: true });
+    } catch {}
+    const still = made.room === room && made.title === title; // not another room's dialog by now, or another name
+    if (r?.status !== 200) {
+      if (still) made.title = was;
+      return still && note(titleError(r), true);
+    }
+    noteTitle(room, cleanTitle(r.body?.title));
+    showRooms();
+    if (still) note(title ? `It’s called “${title}” now.` : 'It has no name now.');
+  }
+  $('room-title-input').addEventListener('change', nameRoom);
+  $('room-title-save').addEventListener('click', nameRoom);
   $('room-copy').addEventListener('click', () =>
     copy($('room-link').value, 'Room link copied. Send it to the candidate.', 'Copy this room’s link and send it to the candidate:'),
   );

@@ -43,12 +43,17 @@
 // relay looks every heartbeat), just as if its maker had closed it. Its people are told when that is
 // (hello's closes, and {"t":"closes"} when its maker adds time: POST /api/rooms/time).
 //
+// Its title. Whoever has the room's key may give it a name, which everyone in the room sees (hello's title,
+// and {"t":"title"} when it changes: POST /api/rooms/title). The store keeps it under the room's hash, and it's
+// sealed with the code when the room closes. (The private page has names of its own for rooms, which only it sees.)
+//
 // Server -> client text frames are JSON:
 //   {"t":"hello","id":<your peer id>,"peers":[<ids already in the room>],"max":<room size cap>,
 //    "gen":<generation>,"keep":<bring your copy?>,"saved":{"sv":<b64>,"h":<hash>}|null,
-//    "closes":<when the room closes by itself (ms since 1970)>|null,
+//    "closes":<when the room closes by itself (ms since 1970)>|null, "title":<the room's name, or "">,
 //    "restore":<b64 Yjs update>}           restore only for the first one into a room starting again
 //   {"t":"closes","at":<ms since 1970>|null}   the room's closing time changed
+//   {"t":"title","title":<text>}   the room's name changed ("": it has none now)
 //   {"t":"join","id":<id>}    someone arrived
 //   {"t":"leave","id":<id>}   someone left (their socket closed)
 //   {"t":"saved","sv":<b64>,"h":<hash>}   the room's code was saved (to everyone, the saver included)
@@ -63,7 +68,7 @@
 
 import crypto from 'node:crypto';
 import { LANG_IDS, DEFAULT_LANG, isLang, GEN_RE, MAX_CODE_CHARS, ID_ALPHABET, codeHash, decodeSv, covers, restoreUpdate, roomOfKey } from '../web/src/schema.js';
-import { MemoryStore, roomKey, rowBytes } from './store.mjs';
+import { MemoryStore, roomKey, rowBytes, titleBytes } from './store.mjs';
 import { seal, sealKey } from './seal.mjs';
 
 export const CLOSE = {
@@ -100,6 +105,7 @@ export const DEFAULTS = {
   writeEveryMs: 1000, // a room's row is written at most this often; the newest code always wins
   touchAfterMs: 3600_000, // a visit counts as activity (for expiry), written at most hourly
   closesPerHour: 30, // per client address: rooms closed with their key (POST /api/rooms/close)
+  titlesPerHour: 60, // per client address: names given to rooms, changes too (POST /api/rooms/title)
   closedTtlDays: 365, // a closed room's link opens nothing for this long (after that, an empty room)
   maxClosed: 50_000, // closed rooms remembered at most (about 100 bytes each); past that the oldest go
 };
@@ -144,6 +150,7 @@ export class Relay {
     this.rooms = new Map(); // room id -> room (see open())
     this.quotas = new Map(); // client address -> Bucket of new rooms
     this.closes = new Map(); // client address -> Bucket of rooms closed
+    this.titles = new Map(); // client address -> Bucket of names given to rooms
     this.traffic = new Map(); // client address -> Bucket of bytes, shared by its connections
     this.connections = 0;
     this.lastId = 0;
@@ -216,7 +223,7 @@ export class Relay {
     ws.on('close', () => this.leave(room, peer));
     ws.on('error', () => {}); // 'close' always follows
 
-    const hello = { t: 'hello', id: peer.id, peers: others, max: this.o.maxPeersPerRoom, gen: room.gen, keep, saved: savedNote(room), closes: room.closes };
+    const hello = { t: 'hello', id: peer.id, peers: others, max: this.o.maxPeersPerRoom, gen: room.gen, keep, saved: savedNote(room), closes: room.closes, title: room.title };
     if (restore) hello.restore = b64(restore);
     sendControl(ws, hello);
     for (const p of room.peers.values()) if (p !== peer) sendControl(p.ws, { t: 'join', id: peer.id });
@@ -229,7 +236,8 @@ export class Relay {
     const row = this.store.get(key);
     // fresh: nothing was saved, so nothing in the room started from saved code (see join()).
     const closes = this.store.sealOf(key)?.closes ?? null;
-    const room = { id: roomId, key, peers: new Map(), gen: null, saved: null, row, fresh: !row, dirty: false, lastWrite: 0, timer: null, asking: null, answered: false, closes };
+    const title = this.store.titleOf(key);
+    const room = { id: roomId, key, peers: new Map(), gen: null, saved: null, row, fresh: !row, dirty: false, lastWrite: 0, timer: null, asking: null, answered: false, closes, title };
     const savedSv = row ? decodeSv(row.sv) : null;
     if (row && theirs === row.gen && savedSv && sv && covers(sv, savedSv)) {
       room.gen = row.gen;
@@ -252,12 +260,13 @@ export class Relay {
 
   /**
    * A new room made on the private page (admin.mjs) or from a template made on the site (templates.mjs),
-   * its code saved at once (from a template, or none), so the first browser in starts from it. It
+   * its code saved at once (from a template, or none), so the first browser in starts from it. `title` is
+   * what everyone in it sees it called, and `name` what only the private page does. It
    * closes by itself at `closes` (ms since 1970; null: it doesn't). Returns { id, key, closes }: the
    * room's id (the secret part of its link) and its key, which closes it and reads its code once it's
    * closed (see the top). Throws 'too-big' or 'full' as a save would be turned down.
    */
-  createRoom({ lang = DEFAULT_LANG, code = {}, name = '', closes = null } = {}) {
+  createRoom({ lang = DEFAULT_LANG, code = {}, name = '', title = '', closes = null } = {}) {
     const clean = Object.fromEntries(LANG_IDS.map((l) => [l, typeof code[l] === 'string' && code[l] ? code[l] : null]));
     if (LANG_IDS.some((l) => (clean[l]?.length ?? 0) > this.o.maxCodeChars)) throw new Error('too-big');
     let id, key;
@@ -266,11 +275,12 @@ export class Relay {
     const gen = newGen();
     const row = { id: roomKey(id), lang: isLang(lang) ? lang : DEFAULT_LANG, code: clean, at: Date.now(), gen };
     row.sv = restoreUpdate(gen, row).sv;
-    const bytes = rowBytes(row);
+    const bytes = rowBytes(row) + titleBytes(title);
     if (this.used + bytes > this.o.maxBytes) throw new Error('full');
     this.store.put(row);
     this.used += bytes;
     this.store.putSeal(row.id, sealKey(key), closes, row.at);
+    if (title) this.store.setTitle(row.id, title, row.at);
     if (name) this.store.setName(row.id, name, row.at);
     return { id, key, closes };
   }
@@ -285,8 +295,8 @@ export class Relay {
 
   /**
    * Close a room by its hash (the private page knows rooms only by that): send everyone in it away
-   * (4010), seal its saved code for whoever has its key (with `pub`, or the seal the store keeps; with
-   * neither it's deleted), and remember it closed. Closing a closed room again changes nothing and
+   * (4010), seal its saved code and its title for whoever has its key (with `pub`, or the seal the store keeps;
+   * with neither they're deleted), and remember it closed. Closing a closed room again changes nothing and
    * returns true; a room with nothing saved, nobody in it, no seal and no visits returns false.
    */
   closeKey(key, now = Date.now(), pub = null) {
@@ -298,10 +308,11 @@ export class Relay {
     if (!room && !stored && !kept && !this.store.visits(key).length) return false;
     // An open room's row in memory may be newer than the stored one; it's also what `used` counts.
     const row = room ? room.row : stored;
+    const title = this.store.titleOf(key);
     pub ??= kept?.pub ?? null;
-    const sealed = row && pub ? seal(pub, { lang: row.lang, code: row.code, at: row.at }) : null;
+    const sealed = row && pub ? seal(pub, { lang: row.lang, code: row.code, at: row.at, title }) : null;
     this.store.closeRoom(key, now, sealed);
-    if (row) this.used -= rowBytes(row);
+    this.used -= (row ? rowBytes(row) : 0) + titleBytes(title);
     if (sealed) this.used += sealed.length;
     if (room) this.sendAway(room, CLOSE.ROOM_CLOSED, 'room closed');
     if (this.store.expireClosed(now - this.o.closedTtlDays * 86_400_000, this.o.maxClosed)) this.used = this.store.stats().bytes;
@@ -359,6 +370,26 @@ export class Relay {
     return true;
   }
 
+  /**
+   * Call room `roomId` `title` (as schema.js's cleanTitle leaves it; '' takes the name away), and tell everyone in it.
+   * Returns null, or why it can't: 'full', or 'gone' (there's no such room: nobody in it and no code of it saved, as
+   * when it's closed).
+   */
+  setTitle(roomId, title) {
+    const key = roomKey(roomId);
+    const room = this.rooms.get(roomId);
+    if (!room && !this.store.get(key)) return 'gone';
+    const grow = titleBytes(title) - titleBytes(this.store.titleOf(key));
+    if (grow > 0 && this.used + grow > this.o.maxBytes) return 'full';
+    this.store.setTitle(key, title, Date.now());
+    this.used += grow;
+    if (room) {
+      room.title = title;
+      for (const p of room.peers.values()) sendControl(p.ws, { t: 'title', title });
+    }
+    return null;
+  }
+
   /** Delete closed room `roomId`'s sealed code for good (the room stays closed). False if there was none. */
   forgetCode(roomId) {
     const key = roomKey(roomId);
@@ -374,11 +405,21 @@ export class Relay {
     return s ? s.closes : undefined;
   }
 
+  /** May this address do one more of something, at most `perHour` an hour? `uses`: address -> its Bucket. */
+  allowed(uses, ip, perHour) {
+    let b = uses.get(ip);
+    if (!b) uses.set(ip, (b = new Bucket(perHour / 3600, perHour)));
+    return b.take(1);
+  }
+
   /** May this address close one more room? */
   closeQuota(ip) {
-    let b = this.closes.get(ip);
-    if (!b) this.closes.set(ip, (b = new Bucket(this.o.closesPerHour / 3600, this.o.closesPerHour)));
-    return b.take(1);
+    return this.allowed(this.closes, ip, this.o.closesPerHour);
+  }
+
+  /** May this address name one more room, or one again? */
+  titleQuota(ip) {
+    return this.allowed(this.titles, ip, this.o.titlesPerHour);
   }
 
   /** Start the room's next generation from its saved code; returns the update to start from. */
@@ -487,9 +528,7 @@ export class Relay {
 
   /** May this address save one more new room? */
   quota(ip) {
-    let b = this.quotas.get(ip);
-    if (!b) this.quotas.set(ip, (b = new Bucket(this.o.newRoomsPerHour / 3600, this.o.newRoomsPerHour)));
-    return b.take(1);
+    return this.allowed(this.quotas, ip, this.o.newRoomsPerHour);
   }
 
   /** Write the room's row now, or as soon as writeEveryMs has passed since the last write. */
@@ -540,7 +579,7 @@ export class Relay {
         }
       }
     }
-    for (const map of [this.quotas, this.closes]) for (const [ip, b] of map) if (b.refill() >= b.burst) map.delete(ip);
+    for (const map of [this.quotas, this.closes, this.titles]) for (const [ip, b] of map) if (b.refill() >= b.burst) map.delete(ip);
     for (const [ip, b] of this.traffic) if (b.refill() >= b.burst) this.traffic.delete(ip);
     this.closeDue();
   }

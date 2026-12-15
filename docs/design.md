@@ -51,7 +51,12 @@ On the server, as text, and in the browsers that have been in it.
 - **The saved code** (`server/store.mjs`, one SQLite file): one row per room, under the SHA-256 of the
   room's id, so nothing in the database leads to a room. A row holds the room's language and each
   language's code as text (null while it's the starter code), the room's generation and Yjs state vector
-  (below), and when the room was last used. Not the Input box, the console, or people's names.
+  (below), and when the room was last used. Not the Input box, the console, or people's names. What the room
+  is called is in a table of its own (`titles`, below).
+- **What's deleted leaves the file.** SQLite alone would only mark its place in the file as free, so the code of a closed
+  room would still be there for whoever has the file. So it's overwritten (`secure_delete`), and the write-ahead log,
+  which holds earlier versions of what changed, is emptied as soon as a room closes, and hourly. A database from
+  before this is written anew, once, when the server starts.
 - **Who opened it** (table `visits`, same file): one row per room and client address, with the browser
   (User-Agent), when that address first and last connected, and how many times. At most 100 addresses per
   room and 20,000 in all; past that the oldest go, those of rooms with no saved code first. They go with the
@@ -78,16 +83,38 @@ On the server, as text, and in the browsers that have been in it.
   an older version) comes in only while the room has nothing saved. The rules are at the top of `server/relay.mjs`.
 - **Download** saves the code to a file.
 
-### Room names and templates (private)
+### What a room is called
+
+Whoever starts an interview can give it a name, such as "Sam's interview", and everyone in the room sees it: at the
+top of the room, in the tab's title, when they're asked for their own name ("Join “Sam's interview”"), and in their
+browser's list of recent rooms. In the code it's the room's *title*, because the private page has names of its own for
+rooms (next section), which the room never sees.
+
+- **Giving one.** The start page has a box for it next to the one for your own name, and so has the dialog that comes
+  with a room made from a template. In the room, its maker clicks the name to change it, or to take it away. That takes
+  the room's key (`POST /api/rooms/title`; "Closing a room" below says what the key is), so on the others' pages it's
+  only text.
+- **What it may be** (`cleanTitle` in `web/src/schema.js`): one line of at most 80 characters, in any script, without
+  control characters and the marks that turn the text around them. Pages show it as text, never as HTML.
+- **On its way.** The server takes a name only for a room that someone is in, or whose code it has, so nobody can fill the
+  database with names of rooms that don't exist. A room from the start page is neither yet, so that page leaves the name
+  in the tab's sessionStorage (`ip:title:<room>`), and the room's page sends it once it's connected. The server tells a
+  browser the name when it connects (`hello`), and everyone in the room when it changes (`title`).
+- **Kept** in table `titles`, under the room's hash. It counts toward the 64 MB cap, and goes when the room's code
+  and its visits are gone. When the room closes, the name is sealed along with the code (below): from then on only the
+  maker sees it.
+
+### Names and templates on the private page
 
 On the private page (`ADMIN_PORT`; see the README), whoever runs the site can:
 
-- **name a room**, such as "Sam, backend, June 3". The name (table `names`, under the room's hash) shows only
-  on that page, in its lists and its search. People in the room never see it.
+- **name a room** for themselves, such as "Sam, backend, June 3". The name (table `names`, under the room's hash) shows
+  only on that page, in its lists and its search, next to what the room is called by the people in it. They never see
+  it.
 - **keep templates**: named starter code for any of the four languages, and the language the room starts
   in (table `templates`). Only the private page lists or shows them. The public site has no way to read
   them.
-- **make a room**, named, from a template or from the usual starter code, closing by itself after 30
+- **make a room**, with both kinds of name, from a template or from the usual starter code, closing by itself after 30
   minutes to a day (2 hours unless picked otherwise), or never. Its code is saved before anyone joins, so
   the first browser in gets it. The page shows the room's link once, to send, and the interviewer's own
   link: the same room with its key after `#`, so the page that opens it can close the room, add time,
@@ -138,9 +165,10 @@ The API (`server/server.mjs`, `server/templates.mjs`), JSON both ways:
 | `DELETE /api/templates/<id>` | | 204 |
 | `POST /api/templates/<id>/rooms` | `{closeAfter}`: minutes (30, 60, 120, 240, 480, 1440; 0 never; default 120) | 201 `{room, key, closes}` (the key closes the room, below) |
 | `POST /api/rooms/close` | `{room, key}` | `{closed: true}` (below) |
-| `POST /api/rooms/code` | `{room, key}` | `{closed, saved, lang, code}`: a closed room's code |
+| `POST /api/rooms/code` | `{room, key}` | `{closed, saved, lang, code, title}`: a closed room's code, and its name |
 | `POST /api/rooms/forget` | `{room, key}` | `{deleted: true}`: that code, deleted for good |
 | `POST /api/rooms/time` | `{room, key}` | `{closes}`: 30 minutes more before it closes by itself |
+| `POST /api/rooms/title` | `{room, key, title}` | `{title}`: what the room is called now (`""`: nothing) |
 
 Errors are `{error}`: `bad` 400, `forbidden` 403, `gone` 404, `too-big` 413, `quota`/`rate`/`slow` 429,
 `full` 507.
@@ -166,17 +194,17 @@ else can, the private page and the database included.
   Without the key, its page shows "This room is closed" and forgets its own copy (`ip:doc:<room>`, the
   room list). With the key, the page keeps all that (the room list marks it closed) and shows the code,
   read-only, with a note: the code on screen if it was in the room, or else the code the server kept. The
-  language menu still switches between the languages' code, and **Download** works. The visit log and the
-  room's name stay on the private page.
-- **The code is kept, sealed** (`server/seal.mjs`): a key pair (X25519) is made from the room's key. The
-  code (JSON, deflated) is encrypted with AES-256-GCM under a key agreed between that pair's public half
-  and a new key pair made for each seal (HKDF-SHA256). Only the private half, which only the room's key
-  makes, opens it. The server keeps the public half (table `seals`) for the rooms it made: the private
+  language menu still switches between the languages' code, and **Download** works. The private page keeps
+  the visit log and its own name for the room.
+- **The code is kept, sealed** (`server/seal.mjs`), and so is the room's name: a key pair (X25519) is made from
+  the room's key. The code and the name (JSON, deflated) are encrypted with AES-256-GCM under a key agreed
+  between that pair's public half and a new key pair made for each seal (HKDF-SHA256). Only the private half,
+  which only the room's key makes, opens it. The server keeps the public half (table `seals`) for the rooms it made: the private
   page's, and those made from templates. Closing with the key brings the public half along, so a room made
   in a browser is kept too. A room with neither (made in a browser, closed on the private page) has its
   code deleted, and the private page says so before closing it.
 - **Reading it** (`POST /api/rooms/code {room, key}`): the server checks the key, opens the seal and
-  answers with the code. Nothing else can: not the private page, not a copy of the database. **Delete its
+  answers with the code and the name. Nothing else can: not the private page, not a copy of the database. **Delete its
   code for good**, on the page, deletes it (`POST /api/rooms/forget`); the room stays closed.
 - **Closing by itself**: a room made from a template (or on the private page) has a closing time (table
   `seals`, column `closes`). The relay looks every 30 s and closes the rooms whose time is up, just as
@@ -363,7 +391,7 @@ The page:
 The server:
 
 - refuses WebSocket upgrades whose Origin isn't the site's (403);
-- takes API writes (templates, closing rooms) only from its own pages: they need the site's Origin and a JSON
+- takes API writes (templates, closing and naming rooms) only from its own pages: they need the site's Origin and a JSON
   Content-Type (403 otherwise; another site can't send that without a preflight, which is never allowed),
   and any request another site's page starts (`Sec-Fetch-Site` cross-site or same-site) gets 403, reads
   too. API answers are `no-store`;
@@ -376,7 +404,8 @@ The server:
   new rooms for one address at most 30 times an hour. When the store is full, saves that would grow it are
   turned down (the page says "Not saved"). Nothing is evicted to make room;
 - lets one address make 20 templates an hour, save templates once a second (30 in a row), close 30 rooms
-  an hour, and send 5 API requests a second (60 in a row); an API body is at most 1 MiB;
+  an hour, name rooms 60 times an hour, and send 5 API requests a second (60 in a row); an API body is at most
+  1 MiB;
 - serves one address at most 1 GiB of `/vendor/` (the runtimes) an hour;
 - writes no room ids and no addresses to its own log. It keeps who opened each room (address
   and browser, under the room's hash) in the database, for the private page;
@@ -394,7 +423,7 @@ localhost or a VPN, and out of the public proxy. It:
 
 A reverse proxy's own access log is another matter: it would hold the links of rooms and templates, and a
 link is a key. Mask `/r/…`, `/ws/…`, `/t/…` and `/api/templates/…` there (the README has an example for
-Caddy). The room API (`/api/rooms/…`: closing, the kept code, more time) sends the room's id in the request's
+Caddy). The room API (`/api/rooms/…`: closing, the kept code, more time, the name) sends the room's id in the request's
 body, which proxies don't log. The landing page tells people that each room's visitors are logged.
 
 A room id is 12 random characters (60 bits), a template id 16 (80 bits); the link is the key. The database
@@ -418,11 +447,11 @@ Things to know:
 
 ```
 server/server.mjs           HTTP (the app from memory, /vendor/ from disk, CSPs) + WebSocket upgrade
-server/relay.mjs            rooms, relaying, rate limits, heartbeat, saving rooms' code (generations), closing
+server/relay.mjs            rooms, relaying, rate limits, heartbeat, saving rooms' code (generations), closing, names
 server/store.mjs            the saved code: SQLite (DB_PATH) or memory, keyed by a hash of the room id
 server/admin.mjs            the private page: saved code, visits, names, templates, new rooms (ADMIN_PORT)
 server/templates.mjs        templates made on the site (/t/<id>): checks, save numbers, limits, rooms from them
-server/seal.mjs             a closed room's code, sealed so that only the room's key reads it
+server/seal.mjs             a closed room's code and name, sealed so that only the room's key reads them
 server/geo.mjs              where an address is, roughly, from the DB-IP file (GEO_DB), read in place
 scripts/vendor.mjs          fetches the self-hosted runtimes (checked by SHA-256)
 scripts/shim-fixes.mjs      two fixes to the library behind rustc's file calls, applied by build.mjs
@@ -467,6 +496,7 @@ test/history.test.mjs       the console's runs, including two runs merging from 
 test/geo.test.mjs           the IP-location reader (made-up files, and the real one against mmdb-lib)
 test/templates.test.mjs     templates made on the site: both stores, the API, limits, expiry, private page
 test/close.test.mjs         closing rooms: keys, sealing, both stores, closing by itself, the API, the private page
+test/title.test.mjs         what rooms are called: both stores, the relay, the API, sealing, the private page
 test/highlight.test.mjs     the name rules of highlight.js: which names get which colour, in all four languages
 test/suggest.test.mjs       autocomplete: what's offered where, in all four languages
 test/real-names.mjs         programs that check autocomplete's tables against the languages (for e2e-suggest)
@@ -497,9 +527,9 @@ Starter code goes in as a Yjs update from a made-up client whose id is a hash of
 produces the same update, so two people seeding a buffer at once still get one copy.
 
 Relay frames are `[u32 BE sender id][varuint type][payload]`, where type 0 is Yjs sync and 1 is presence.
-Control messages are JSON text frames: `hello` (with the room's closing time, `closes`), `join`, `leave`,
-`saved`, `unsaved`, `closes` and `who` (who has the document?) from the server; `save`, `have` (the answer to
-`who`) and `nodoc` (nobody sent it) from the browsers. A page connects to `/ws/<room>?v=6`, plus
+Control messages are JSON text frames: `hello` (with the room's closing time, `closes`, and its name, `title`), `join`,
+`leave`, `saved`, `unsaved`, `closes`, `title` and `who` (who has the document?) from the server; `save`, `have` (the
+answer to `who`) and `nodoc` (nobody sent it) from the browsers. A page connects to `/ws/<room>?v=6`, plus
 `&local=1&gen=…&sv=…` when it has a copy of the room. A page of another version is closed with 4009, and reloads.
 A room nobody has the document of is closed with 4011, and its pages connect again. A closed room's sockets are
 closed with 4010, and the page doesn't come back.
