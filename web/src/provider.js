@@ -28,8 +28,8 @@ export const ROOM_LOCK = 'interview-pad: in a room'; // see stayAwake()
 
 /**
  * Chrome freezes the tabs in the background, all but the few used last, for most of every minute, and
- * hangs up a frozen page's WebSocket: whoever looks at another tab for a while would leave the room and
- * come back, again and again, and what they were running would stop. It leaves alone a page that holds a
+ * hangs up a frozen page's WebSocket: whoever had been in several other tabs would leave the room and come
+ * back, again and again, and what they were running would stand still. It leaves alone a page that holds a
  * Web Lock, so a page in a room holds one (nobody ever waits for it). Returns a function to let go of it.
  */
 function stayAwake() {
