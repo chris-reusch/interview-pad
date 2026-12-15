@@ -122,6 +122,7 @@ All are environment variables.
 | `ADMIN_PORT` | unset | serve the private page on this port (on `HOST`) |
 | `ADMIN_HOSTS` | empty | names the private page answers to, besides IP addresses |
 | `PUBLIC_URL` | empty | the site's address, for the links of rooms made on the private page |
+| `GITHUB_URL` | unset | where the source of your copy is on GitHub: the start page gets a small icon that links to it |
 | `GEO_DB` | unset | DB-IP's City Lite `.mmdb`, for the private page's locations |
 | `TZ` | the server's | the time zone of the times on the private page, such as `Europe/Paris` |
 

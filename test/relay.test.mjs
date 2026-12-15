@@ -411,3 +411,52 @@ test('/vendor/ is 404 when no folder is configured', async () => {
     await bare.close();
   }
 });
+
+test('the start page links to the source where GITHUB_URL says, in every encoding, and has no link without it', async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'interview-pad-page-'));
+  const html = fs.readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+  fs.writeFileSync(path.join(d, 'index.html'), html);
+  fs.writeFileSync(path.join(d, 'index.html.br'), zlib.brotliCompressSync(html));
+  fs.writeFileSync(path.join(d, 'index.html.gz'), zlib.gzipSync(html));
+  /** The page a server with this GITHUB_URL gives, the same in every encoding; with its link's tag, and its ETag. */
+  const page = async (githubUrl) => {
+    const logged = [];
+    const s = await startServer({ port: 0, publicDir: d, githubUrl, log: (m) => logged.push(m) });
+    try {
+      const got = [];
+      for (const enc of ['identity', 'gzip', 'br']) {
+        const r = await fetch(`http://127.0.0.1:${s.port}/`, { headers: { 'Accept-Encoding': enc } });
+        assert.equal(r.headers.get('content-encoding'), enc === 'identity' ? null : enc);
+        got.push({ body: await r.text(), etag: r.headers.get('etag') });
+      }
+      assert.ok(got.every((g) => g.body === got[0].body), 'the same page in every encoding');
+      assert.equal(new Set(got.map((g) => g.etag)).size, 3);
+      return { body: got[0].body, etag: got[0].etag, link: got[0].body.match(/<a id="source"[^>]*>/)?.[0], logged };
+    } finally {
+      await s.close();
+    }
+  };
+  try {
+    const set = await page('https://github.com/someone/pad');
+    assert.match(set.link, / href="https:\/\/github\.com\/someone\/pad" /);
+    assert.match(set.link, / target="_blank" rel="noopener noreferrer" /); // a new tab, which isn't told where from
+    assert.equal(set.body, html.replace('href="GITHUB_URL"', 'href="https://github.com/someone/pad"')); // and nothing else changed
+
+    const unset = await page(undefined);
+    assert.equal(unset.link, undefined);
+    assert.doesNotMatch(unset.body, /href="GITHUB_URL"/);
+    assert.match(unset.body, /Interview Pad<\/h1>[^]*<p class="lede">/); // the rest is still there
+    assert.notEqual(unset.etag, set.etag);
+
+    for (const bad of ['javascript:alert(1)', 'http://github.com/someone/pad', 'github.com/someone/pad', 'https://', ' ']) {
+      const p = await page(bad);
+      assert.equal(p.body, unset.body, bad);
+      assert.match(p.logged.join('\n'), /GITHUB_URL is not an https address/, bad);
+    }
+    const odd = await page('https://example.com/$&/a?b=1&c="><script>\'');
+    assert.match(odd.link, / href="https:\/\/example\.com\/\$&#38;\/a\?b=1&#38;c=%22%3E%3Cscript%3E%27" /);
+    assert.doesNotMatch(odd.body, /c="><script>/);
+  } finally {
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});

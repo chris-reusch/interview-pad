@@ -123,7 +123,7 @@ kbd { font: 11px var(--mono); }
   white-space: nowrap;
 }
 .btn:hover:not(:disabled) { background: var(--panel-2); }
-.btn:focus-visible, input:focus-visible, .pbtn:focus-visible, .output:focus-visible {
+.btn:focus-visible, input:focus-visible, .pbtn:focus-visible, .output:focus-visible, .source:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -173,6 +173,9 @@ input {
   font-size: 30px;
   letter-spacing: -0.02em;
 }
+.masthead { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.source { flex: none; display: inline-flex; margin-right: -8px; padding: 8px; border-radius: 8px; color: var(--muted); }
+.source:hover { background: var(--panel-2); color: var(--text); }
 .lede { margin: 14px 0 28px; font-size: 17px; line-height: 1.55; color: var(--muted); }
 .start label { display: block; margin-bottom: 6px; font-weight: 600; }
 .start-row { display: flex; gap: 8px; }
@@ -210,6 +213,8 @@ a.btn { text-decoration: none; }
 @media (max-width: 520px) {
   .landing { padding-top: 7vh; }
   .start-row { flex-direction: column; }
+  .start-row input { flex: none; height: 38px; } /* a share of the column's height would be next to none */
+  .start-row .btn { justify-content: center; }
 }
 
 /* ---------- a template's page: the bookmark note, then one editor for the three languages' code */

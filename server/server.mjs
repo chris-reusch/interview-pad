@@ -14,7 +14,8 @@
 // ADMIN_HOSTS (names that page answers to, besides IP addresses), PUBLIC_URL (the site's address, for
 // the links of rooms made on the private page), GEO_DB (unset: none; the IP-location database that page
 // shows rough locations from: DB-IP's City Lite .mmdb, scripts/geo.mjs), NEW_TEMPLATES_PER_HOUR (20, per
-// address: templates made on the site, templates.mjs), TEMPLATE_TTL_DAYS (365).
+// address: templates made on the site, templates.mjs), TEMPLATE_TTL_DAYS (365), GITHUB_URL (unset: none;
+// where the source of this copy is, an https address: the start page links to it).
 //
 // The API, for templates made on the site (templates.mjs), JSON both ways:
 //   POST   /api/templates                 {name, lang, code}        -> 201 {id, rev}
@@ -187,8 +188,18 @@ export const CPP_WORKER_CSP = {
     `connect-src ${folder(host, CLANG_PATH)} ${folder(host, CPP_PCH_PATH)}`,
 };
 
-/** Read the whole public folder into memory, with the .br/.gz files the build wrote next to each file. */
-export function loadPublic(dir) {
+/** The page with its link to the source (GITHUB_URL) filled in, or without the link when there's no address. */
+function sourceLink(html, url) {
+  if (!url) return html.replace(/\s*<a id="source"[^]*?<\/a>/, '');
+  const escaped = url.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  return html.replace('href="GITHUB_URL"', () => `href="${escaped}"`);
+}
+
+/**
+ * Read the whole public folder into memory, with the .br/.gz files the build wrote next to each file. The page
+ * gets its link to the source on the way, so its compressed copies are made here.
+ */
+export function loadPublic(dir, githubUrl = '') {
   const files = new Map();
   const walk = (d) => {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
@@ -198,12 +209,14 @@ export function loadPublic(dir) {
     }
   };
   const add = (p) => {
-    const body = fs.readFileSync(p);
+    const rel = '/' + path.relative(dir, p).split(path.sep).join('/');
+    const page = rel === '/index.html';
+    const body = page ? Buffer.from(sourceLink(fs.readFileSync(p, 'utf8'), githubUrl)) : fs.readFileSync(p);
     const hash = crypto.createHash('sha256').update(body).digest('base64url').slice(0, 22);
     const variants = { identity: { body, etag: `"${hash}"` } };
-    if (fs.existsSync(p + '.br')) variants.br = { body: fs.readFileSync(p + '.br'), etag: `"${hash}-br"` };
-    if (fs.existsSync(p + '.gz')) variants.gzip = { body: fs.readFileSync(p + '.gz'), etag: `"${hash}-gz"` };
-    const rel = '/' + path.relative(dir, p).split(path.sep).join('/');
+    const packed = (ext, pack) => (page ? pack(body) : fs.readFileSync(p + ext));
+    if (fs.existsSync(p + '.br')) variants.br = { body: packed('.br', zlib.brotliCompressSync), etag: `"${hash}-br"` };
+    if (fs.existsSync(p + '.gz')) variants.gzip = { body: packed('.gz', zlib.gzipSync), etag: `"${hash}-gz"` };
     files.set(rel, { type: TYPES[path.extname(p)] || 'application/octet-stream', variants });
   };
   walk(dir);
@@ -298,6 +311,7 @@ export async function startServer({
   host = '127.0.0.1',
   publicDir,
   vendorDir = null,
+  githubUrl = '',
   allowedOrigins = [],
   trustProxy = false,
   maxSocketsPerIp = 16,
@@ -311,7 +325,9 @@ export async function startServer({
   apiBurst = 60, // ...after this many in a row
   log = () => {},
 } = {}) {
-  const files = loadPublic(publicDir);
+  const source = /^https:\/\//i.test(githubUrl) && URL.canParse(githubUrl) ? new URL(githubUrl).href : '';
+  if (githubUrl && !source) log('GITHUB_URL is not an https address: the start page gets no link to the source');
+  const files = loadPublic(publicDir, source);
   const relay = new Relay({ ...relayOpts, store, log });
   const templates = new LinkTemplates(relay, templateOpts);
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME, perMessageDeflate: false });
@@ -600,6 +616,7 @@ if (isMain) {
     host,
     publicDir,
     vendorDir,
+    githubUrl: env.GITHUB_URL || '',
     allowedOrigins: (env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean),
     trustProxy: env.TRUST_PROXY === '1',
     maxSocketsPerIp: num(env.MAX_SOCKETS_PER_IP, 16),
