@@ -17,8 +17,9 @@ export const isLang = (id) => typeof id === 'string' && Object.hasOwn(CODE_KEYS,
 
 /** Protocol version: the server turns away pages that speak an older one (they must reload). 3: rooms can
  * be closed (4010). 4: rooms can close by themselves (hello.closes, {"t":"closes"}). 5: C++ (a room's
- * language may be 'cpp', and its code has a code.cpp). */
-export const PROTOCOL = 5;
+ * language may be 'cpp', and its code has a code.cpp). 6: a page the others don't send the document to says
+ * so ({"t":"nodoc"}), and the server asks who has it ({"t":"who"}, {"t":"have"}). */
+export const PROTOCOL = 6;
 
 /** A room made from a template closes by itself after one of these many minutes (0: it doesn't). */
 export const CLOSE_AFTER_MIN = [30, 60, 120, 240, 480, 1440];

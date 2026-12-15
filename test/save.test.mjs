@@ -14,7 +14,7 @@ import { Awareness } from 'y-protocols/awareness';
 import { startServer } from '../server/server.mjs';
 import { MemoryStore, SqliteStore, roomKey, rowBytes } from '../server/store.mjs';
 import { startAdmin } from '../server/admin.mjs';
-import { Relay } from '../server/relay.mjs';
+import { Relay, CLOSE } from '../server/relay.mjs';
 import { PROTOCOL, GEN_RE, MAX_CODE_CHARS, ROOM_KEY_RE, DEFAULT_CLOSE_AFTER_MIN, codeHash, roomOfKey } from '../web/src/schema.js';
 
 // The page's modules expect a browser; these are the parts of one they use.
@@ -383,6 +383,56 @@ test('two stale copies arriving together: the first decides, the second takes th
   assert.equal(second.restore, undefined);
   assert.equal(second.gen, first.gen);
   await leave(x, y);
+});
+
+test('when nobody there has the room’s document, everyone is sent to connect again, and the first one back gets the saved code', async () => {
+  const app = await startServer({ port: 0, publicDir: pub, store: new MemoryStore(), relay: { writeEveryMs: 50, answerMs: 150 } });
+  const server = `127.0.0.1:${app.port}`;
+  const nothing = (ws) => assert.rejects(ws.next(300), /no message/);
+  try {
+    const a = await connect('nodoc-room', {}, server);
+    const { gen } = await a.next();
+    const doc = docWith({ python: 'x = 1\n' });
+    a.send(saveMsg(gen, doc));
+    await a.next();
+    const b = await connect('nodoc-room', {}, server);
+    const hb = await b.next();
+    assert.equal(hb.restore, undefined); // a has the document
+    assert.equal((await a.next()).t, 'join');
+
+    // b hasn't got it. a says it has it: nothing happens (it's on its way).
+    b.send('{"t":"nodoc"}');
+    assert.deepEqual(await a.next(), { t: 'who' });
+    a.send('{"t":"have"}');
+    await nothing(b);
+    assert.equal(a.readyState + b.readyState, 2 * WebSocket.OPEN);
+
+    // Asked again, a says nothing, as a laptop asleep or a tab frozen in the background would.
+    const c = await connect('nodoc-room', {}, server);
+    await c.next();
+    b.send('{"t":"nodoc"}');
+    c.send('{"t":"nodoc"}'); // one question at a time
+    assert.equal((await a.next()).t, 'join');
+    assert.deepEqual(await a.next(), { t: 'who' });
+    assert.deepEqual(await Promise.all([a.closed, b.closed, c.closed]), [CLOSE.AGAIN, CLOSE.AGAIN, CLOSE.AGAIN]);
+    await until(() => app.relay.stats().connections === 0, 2000, 'everyone gone');
+    assert.equal(app.relay.stats().rooms, 0);
+
+    // The first one back opens the room. With nobody else in it there's nobody to ask.
+    const b2 = await connect('nodoc-room', {}, server);
+    const h2 = await b2.next();
+    assert.equal(codeState(fromRestore(h2)).code.python, 'x = 1\n');
+    assert.notEqual(h2.gen, gen);
+    b2.send('{"t":"nodoc"}');
+    assert.equal(await b2.closed, CLOSE.AGAIN);
+    // A page with everything that was saved carries on with its own copy, as after any lost connection.
+    const row = app.relay.store.get(roomKey('nodoc-room'));
+    const a2 = await connect('nodoc-room', brings(row.gen, fromRestore(h2)), server);
+    assert.equal((await a2.next()).keep, true);
+    await leave(a2);
+  } finally {
+    await app.close();
+  }
 });
 
 test('copies from pages older than generations come in only while the room has nothing saved', async () => {
@@ -788,11 +838,12 @@ test('the private page: templates, new rooms and names, changed only through its
 function browser(room, { copy = null, lang = null, server = () => host } = {}) {
   const doc = new Y.Doc();
   const awareness = new Awareness(doc);
-  const b = { doc, states: [], reloads: 0, saves: 0 };
+  const b = { doc, states: [], reloads: 0, saves: 0, hellos: 0 };
   b.saving = new RoomSaving(doc, { copy, lang, onState: (s) => b.states.push(s), reload: () => b.reloads++ });
   b.provider = new RelayProvider(`ws://${server()}/ws/${room}`, doc, awareness, {
     params: () => b.saving.params(),
-    onHello: (h, first) => b.saving.onHello(h, first),
+    yields: () => !b.saving.whole(),
+    onHello: (h) => (b.hellos++, b.saving.onHello(h)),
     onControl: (m) => b.saving.onControl(m),
   });
   const send = b.provider.sendControl.bind(b.provider);
@@ -805,7 +856,7 @@ function browser(room, { copy = null, lang = null, server = () => host } = {}) {
     if (!browsers.delete(b)) return;
     b.provider.destroy();
     awareness.destroy();
-    clearTimeout(b.saving.timer);
+    b.saving.stop();
     await sleep(50);
   };
   browsers.add(b);
@@ -839,6 +890,7 @@ test('the page: a new room starts with the starter code, is saved once someone t
   const aCopy = a.copy();
   await a.close();
   await b.close();
+  await until(() => app.relay.stats().rooms === 0, 3000, 'everyone gone');
 
   // Everyone gone. A browser with no copy brings the room back from the saved code.
   const c = browser('page-room-1');
@@ -919,6 +971,66 @@ test('the page: a server that takes each connection and closes it at once is ask
   assert.ok(n >= 2 && n <= 3, `${n} connections in 3.4 s`);
 });
 
+test('the page: people who are there but don’t answer hold nobody up', async () => {
+  const a = browser('page-room-6');
+  await until(() => a.saving.settled, 3000, 'hello');
+  a.type('x = 1\n');
+  await until(() => a.saving.state === 'saved', 4000, 'saved');
+  const old = a.copy();
+  a.type('y = 2\n');
+  await until(() => a.saving.state === 'saving', 2000, 'saving');
+  await until(() => a.saving.state === 'saved', 4000, 'saved again');
+  const code = a.code();
+
+  // a's page is frozen: its browser still answers the server's pings, but the page does nothing until it thaws.
+  const missed = [];
+  for (const on of ['onmessage', 'onclose']) {
+    const handler = a.provider.ws[on];
+    a.provider.ws[on] = (ev) => missed.push(() => handler(ev));
+  }
+  const b = browser('page-room-6');
+  const c = browser('page-room-6', { copy: old }); // here before, with part of the code
+  await until(() => b.hellos && c.hellos, 3000, 'hellos');
+  await sleep(1000);
+  assert.ok(!b.saving.settled && !c.saving.settled); // so nobody types into a document that isn't the room's
+  assert.equal(b.code() + c.code(), '');
+  await until(() => b.saving.state === 'saved' && c.saving.state === 'saved', 12_000, 'the saved code');
+  for (const x of [b, c]) {
+    assert.equal(x.code(), code);
+    assert.deepEqual([x.states, x.saves, x.reloads], [['saved'], 0, 0]);
+  }
+  assert.equal(b.saving.gen, c.saving.gen);
+  assert.notEqual(b.saving.gen, a.saving.gen);
+  for (const handle of missed) handle();
+  await until(() => a.reloads === 1, 3000, 'a starts over'); // its document is of the generation before
+  assert.equal(b.reloads + c.reloads, 0);
+  for (const x of [a, b, c]) await x.close();
+});
+
+test('the page: a copy from before comes in on top of what the others have', async () => {
+  const a = browser('page-room-7');
+  await until(() => a.saving.settled, 3000, 'hello');
+  a.type('x = 1\n');
+  const b = browser('page-room-7');
+  await until(() => b.saving.settled && b.code() === a.code(), 3000, 'b sync');
+  await until(() => a.saving.state === 'saved' && b.saving.state === 'saved', 4000, 'saved');
+  b.provider.send = () => {}; // b's connection is gone, but b doesn't know yet and types on
+  b.doc.getText('code.py').insert(0, '# b was here\n');
+  const copy = b.copy();
+  await b.close();
+  a.type('y = 2\n');
+  await until(() => a.saving.state === 'saving', 2000, 'saving');
+  await until(() => a.saving.state === 'saved', 4000, 'saved without b’s line');
+
+  const back = browser('page-room-7', { copy });
+  await until(() => back.saving.settled, 2000, 'b is back');
+  await until(() => a.code() === back.code() && /^# b was here\n[^]*x = 1\ny = 2\n$/.test(a.code()), 2000, 'both have everything');
+  await until(() => store.get(roomKey('page-room-7')).code.python === a.code(), 5000, 'saved');
+  assert.equal(a.reloads + back.reloads, 0);
+  await a.close();
+  await back.close();
+});
+
 test('the page: whoever types saves; the others save only if no save comes', async () => {
   const a = browser('page-room-3');
   await until(() => a.saving.settled, 3000, 'hello');
@@ -969,7 +1081,7 @@ test('the page: after a server restart the room carries on, unless it started ag
 
     await server.close();
     server = await startServer({ port, publicDir: pub, store: s, relay: { writeEveryMs: 50 } });
-    await until(() => a.provider.hellos === 2 && b.provider.hellos === 2 && a.provider.synced && b.provider.synced, 5000, 'reconnected');
+    await until(() => a.hellos === 2 && b.hellos === 2 && a.provider.synced && b.provider.synced, 5000, 'reconnected');
     assert.equal(a.reloads + b.reloads, 0);
     assert.equal(s.get(roomKey('page-room-5')).gen, gen);
     a.type('after\n');
@@ -999,5 +1111,5 @@ test('parseCopy reads both copy formats and refuses junk', () => {
   const before = parseCopy(Buffer.from(Y.encodeStateAsUpdate(d)).toString('base64'));
   assert.equal(before.gen, null);
   assert.deepEqual(before.sv, Y.encodeStateVector(d));
-  for (const junk of [null, '', 'abcdefghijkm:', 'not base64 at all!', '!!!!']) assert.equal(parseCopy(junk), null, String(junk));
+  for (const junk of [null, '', 'abcdefghijkm:', 'not base64 at all!', '!!!!', formatCopy('abcdefghijkm', new Y.Doc())]) assert.equal(parseCopy(junk), null, String(junk));
 });

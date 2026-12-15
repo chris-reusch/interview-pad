@@ -166,8 +166,8 @@ async function room(roomId) {
   }
   const starter = store.get(`ip:host:${roomId}`) === '1'; // this browser started the room
 
-  // The document starts empty. Which copy of the room goes into it, this browser's or the saved code,
-  // waits for the server's word (saving.js); until then nobody can type.
+  // The document starts empty. Which copy of the room goes into it, this browser's, the others' or the
+  // saved code, waits for the server's word (saving.js); until it's here nobody can type.
   const doc = new Y.Doc();
   const pad = doc.getMap('pad');
   const stdin = doc.getText('stdin');
@@ -177,6 +177,7 @@ async function room(roomId) {
     copy: parseCopy(store.get(`ip:doc:${roomId}`)),
     lang: store.get('ip:lang'), // a room this page starts begins in the language this browser used last
     onState: (state) => showSaveState(state),
+    onSettled: () => render(),
     reload: () => location.reload(),
   });
   let closed = false; // the room was closed for good (roomClosed below)
@@ -214,19 +215,21 @@ async function room(roomId) {
   const color = starter ? COLORS[0] : COLORS[1 + (doc.clientID % (COLORS.length - 1))];
   awareness.setLocalState({ user: { name, color, colorLight: color + '33' }, py: null });
 
-  // The name is asked for while the page connects, so a closed room says so straight away. Nobody sees
-  // this browser before it has a name: its presence goes out once the hello is dealt with, and that
-  // waits for the name.
+  // The name is asked for while the page connects, so a closed room says so straight away. Until it's
+  // given, the others don't see this browser (present, below), and it shows no code. But it's in the
+  // room all the same: the first one in has the document for whoever comes next, named or not.
   const naming = new AbortController();
-  const named = name
-    ? null
-    : askName('', false, naming.signal).then((n) => {
-        if (!n) return;
-        name = n;
-        store.set('ip:name', n);
-        const s = awareness.getLocalState();
-        if (s) awareness.setLocalState({ ...s, user: { ...s.user, name: n } });
-      });
+  if (!name) {
+    $('room').classList.add('nameless');
+    askName('', false, naming.signal).then((n) => {
+      $('room').classList.remove('nameless');
+      if (!n) return; // the room is closed
+      name = n;
+      store.set('ip:name', n);
+      const s = awareness.getLocalState();
+      if (s) awareness.setLocalState({ ...s, user: { ...s.user, name: n } });
+    });
+  }
 
   // Two people with one colour: the lower client id keeps it (arbitrary, but everyone agrees).
   awareness.on('change', () => {
@@ -241,13 +244,11 @@ async function room(roomId) {
 
   const provider = new RelayProvider(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/${roomId}`, doc, awareness, {
     params: () => saving.params(),
-    onHello: async (hello) => {
-      const ws = provider.ws;
-      await named;
-      // A hello from a connection that has gone meanwhile (the name took a while) is no news. The
-      // first hello dealt with settles the document, whichever connection it came on.
-      if (closed || provider.ws !== ws) return false;
-      const go = saving.onHello(hello, !saving.settled);
+    present: () => !!name,
+    yields: () => !saving.whole(),
+    onHello: (hello) => {
+      if (closed) return false;
+      const go = saving.onHello(hello);
       setCloses(hello.closes);
       render();
       return go;
@@ -359,7 +360,7 @@ async function room(roomId) {
   let pendingLang = null;
   const switchWhenHere = () => {
     if (!pendingLang || closed) return void (pendingLang = null);
-    if (!ready() || saving.joinedAt != null) return void setTimeout(switchWhenHere, 200);
+    if (!ready()) return void setTimeout(switchWhenHere, 200);
     const id = pendingLang;
     pendingLang = null;
     if (langOf(pad) !== id) switchLang(id);
@@ -807,6 +808,7 @@ async function room(roomId) {
     clearTimeout(saveTimer);
     naming.abort();
     provider.destroy();
+    saving.stop();
     if (closeDlg.open) closeDlg.close();
     closeBtn.hidden = true;
     $('copy-link').hidden = true;

@@ -1,10 +1,10 @@
 // Keeps a Yjs document and its awareness (who is here, where their cursor is) in sync through the
 // relay (server/relay.mjs). The relay only forwards frames to everyone else in the room, so the peers
 // run the Yjs sync handshake among themselves:
-//   - on connect, once the relay's hello has been dealt with (opts.onHello: the page decides there
-//     which copy of the document it brings, saving.js), and whenever someone joins, a peer sends
-//     sync step 1 (its state vector) and its awareness state; every peer answers a step 1 with step 2
-//     (the updates the asker is missing);
+//   - on connect, once the page has dealt with the relay's hello (opts.onHello: it decides there which
+//     copy of the document it brings, saving.js), and whenever someone joins, a peer sends sync step 1
+//     (its state vector) and its awareness state; every peer answers a step 1 with step 2 (the updates
+//     the asker is missing);
 //   - after that, each local document update and awareness change is broadcast as it happens.
 // Answers go to the whole room, and Yjs ignores updates it already has, so extra copies are harmless.
 //
@@ -41,20 +41,22 @@ function awarenessClients(update) {
 /**
  * Events: 'status' (status: 'connecting' | 'connected' | 'disconnected' | 'full' | 'outdated' | 'closed'
  * (this provider was destroyed) | 'room-closed' (the room was closed for good: it doesn't reconnect)).
- * opts.params(): query parameters for each connection. opts.onHello(hello, first): called with each
- * connection's hello; resolves true to go on and sync, false to stay quiet (the page is reloading).
- * opts.onControl(msg): every relay message, after this provider has handled it.
+ * opts.params(): query parameters for each connection. opts.onHello(hello): called with each
+ * connection's hello; true to go on and sync, false to stay quiet (the page is reloading).
+ * opts.onControl(msg): every relay message, after this provider has handled it. opts.present(): false
+ * while the others aren't to see this browser (the person has no name yet); it syncs all the same.
+ * opts.yields(): true to let the others connect again first (this page hasn't got the document).
  */
 export class RelayProvider extends Observable {
-  constructor(url, doc, awareness, { params = () => ({}), onHello = async () => true, onControl = () => {} } = {}) {
+  constructor(url, doc, awareness, { params = () => ({}), onHello = () => true, onControl = () => {}, present = () => true, yields = () => false } = {}) {
     super();
     this.url = url;
     this.params = params;
     this.onHello = onHello;
     this.onControlMsg = onControl;
-    this.hellos = 0;
-    this.synced = false; // this connection has sent its step 1 (after the hello)
-    this.early = []; // sync frames that came before that, answered once it has
+    this.present = present;
+    this.yields = yields;
+    this.synced = false; // this connection's hello is dealt with: the document may sync
     this.doc = doc;
     this.awareness = awareness;
     this.ws = null;
@@ -100,7 +102,6 @@ export class RelayProvider extends Observable {
     const ws = new WebSocket(`${this.url}?${query}`);
     this.ws = ws;
     this.synced = false;
-    this.early = [];
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => {
       // The wait starts over only once a connection has lasted: a server that takes the connection
@@ -127,7 +128,7 @@ export class RelayProvider extends Observable {
       if (ev.code === ROOM_CLOSED) return this.setStatus('room-closed'); // for good: nothing to come back to
       const full = ev.code === ROOM_FULL;
       this.setStatus(full ? 'full' : 'disconnected');
-      const delay = full ? 15_000 : Math.min(10_000, 500 * 2 ** this.attempt++) + Math.random() * 500;
+      const delay = full ? 15_000 : Math.min(10_000, 500 * 2 ** this.attempt++) + Math.random() * 500 + (this.yields() ? 1500 : 0);
       this.retryTimer = setTimeout(() => this.connect(), delay);
     };
   }
@@ -152,6 +153,7 @@ export class RelayProvider extends Observable {
   }
 
   sendAwareness(clients) {
+    if (!this.present()) return;
     const e = encoding.createEncoder();
     encoding.writeVarUint(e, MSG_AWARENESS);
     encoding.writeVarUint8Array(e, awarenessProtocol.encodeAwarenessUpdate(this.awareness, clients));
@@ -166,19 +168,10 @@ export class RelayProvider extends Observable {
       return;
     }
     if (msg.t === 'hello') {
-      const ws = this.ws;
-      Promise.resolve(this.onHello(msg, this.hellos++ === 0)).then(
-        (go) => {
-          if (!go || this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
-          this.synced = true;
-          this.sendSyncStep1();
-          this.sendAwareness([this.doc.clientID]);
-          const early = this.early;
-          this.early = [];
-          for (const buf of early) this.onFrame(buf);
-        },
-        (err) => console.error('interview-pad: joining the room failed', err),
-      );
+      if (!this.onHello(msg)) return;
+      this.synced = true;
+      this.sendSyncStep1();
+      this.sendAwareness([this.doc.clientID]);
     } else if (msg.t === 'join') {
       // A newcomer already sent its step 1 (we answer it when it arrives). Ask for theirs too, in
       // case they have edits we lack, and introduce ourselves.
@@ -202,11 +195,7 @@ export class RelayProvider extends Observable {
     try {
       const type = decoding.readVarUint(d);
       if (type === MSG_SYNC) {
-        if (!this.synced) {
-          // The document isn't the room's yet (the hello decides what goes in): answer these after.
-          if (this.early.length < 256) this.early.push(buf);
-          return;
-        }
+        if (!this.synced) return; // the page is reloading: this document takes no more part
         const e = encoding.createEncoder();
         encoding.writeVarUint(e, MSG_SYNC);
         syncProtocol.readSyncMessage(d, e, this.doc, this);

@@ -21,6 +21,13 @@
 // only if that copy has seen everything the last save had ("behind" otherwise; the browser tries
 // again once it has caught up). So a slow browser can't put back older code.
 //
+// Nobody answers. Whoever joins a room with others in it gets the document from them. But they may be
+// gone without a goodbye (a laptop shut, a network lost: the heartbeat takes up to a minute to notice),
+// or their page is asleep while the browser still answers pings. So a page that was sent nothing says
+// so ("nodoc"), and the relay asks the others who has the document ("who"). If nobody does ("have"), it
+// sends everyone away to connect again (close code 4011): the first one back opens the room like any
+// empty one.
+//
 // Closing. Whoever made a room has its key (schema.js, roomOfKey: the room's id is made from the key's
 // hash, so the key proves it with nothing stored), and with it may close the room for good after the
 // interview (POST /api/rooms/close, server.mjs; the private page can close any room). Everyone in the
@@ -46,8 +53,11 @@
 //   {"t":"leave","id":<id>}   someone left (their socket closed)
 //   {"t":"saved","sv":<b64>,"h":<hash>}   the room's code was saved (to everyone, the saver included)
 //   {"t":"unsaved","why":"behind"|"too-big"|"full"|"quota"|"gen"|"bad"}   your save was turned down
+//   {"t":"who"}   do you have the room's document, all that's saved of it? Then say "have"
 // Client -> server text frames are JSON too:
 //   {"t":"save","gen":..,"sv":<b64 state vector>,"lang":..,"code":{"python":<text|null>,...}}
+//   {"t":"nodoc"}   the others were to send me the document, and it hasn't come
+//   {"t":"have"}    the answer to "who"
 // A browser connects to /ws/<room>?v=<PROTOCOL>&local=1&gen=<generation>&sv=<b64 state vector> when
 // it has a copy of the room (local, gen and sv say about that copy), or ?v=<PROTOCOL> when it hasn't.
 
@@ -63,6 +73,7 @@ export const CLOSE = {
   RATE_LIMIT: 4008, // a client sent too many frames or bytes
   OUTDATED: 4009, // the page is older than the server: it should reload
   ROOM_CLOSED: 4010, // the room was closed for good (closeKey): there's nothing to come back to
+  AGAIN: 4011, // nobody in the room has its document (ask): connect again
 };
 
 export const DEFAULTS = {
@@ -81,6 +92,7 @@ export const DEFAULTS = {
   ipByteBurst: 16 * 1024 * 1024,
   maxBuffered: 8 * 1024 * 1024, // a peer whose send buffer grows past this is too slow: drop it
   heartbeatMs: 30_000, // ping every 30 s; a peer that missed the previous ping is dropped
+  answerMs: 2500, // how long the others have to say that they have the room's document (ask())
   maxCodeChars: MAX_CODE_CHARS, // per language, as in the editor
   maxBytes: 64 * 1024 * 1024, // the whole store; when full, saves that would grow it are turned down
   ttlDays: 90, // rooms nobody opened or edited for this long are deleted (expire())
@@ -217,7 +229,7 @@ export class Relay {
     const row = this.store.get(key);
     // fresh: nothing was saved, so nothing in the room started from saved code (see join()).
     const closes = this.store.sealOf(key)?.closes ?? null;
-    const room = { id: roomId, key, peers: new Map(), gen: null, saved: null, row, fresh: !row, dirty: false, lastWrite: 0, timer: null, closes };
+    const room = { id: roomId, key, peers: new Map(), gen: null, saved: null, row, fresh: !row, dirty: false, lastWrite: 0, timer: null, asking: null, answered: false, closes };
     const savedSv = row ? decodeSv(row.sv) : null;
     if (row && theirs === row.gen && savedSv && sv && covers(sv, savedSv)) {
       room.gen = row.gen;
@@ -291,17 +303,33 @@ export class Relay {
     this.store.closeRoom(key, now, sealed);
     if (row) this.used -= rowBytes(row);
     if (sealed) this.used += sealed.length;
-    if (room) {
-      room.closed = true; // anything its people still send is ignored (onMessage)
-      clearTimeout(room.timer);
-      room.timer = null;
-      room.row = null;
-      room.dirty = false;
-      this.rooms.delete(room.id);
-      for (const p of room.peers.values()) p.ws.close(CLOSE.ROOM_CLOSED, 'room closed');
-    }
+    if (room) this.sendAway(room, CLOSE.ROOM_CLOSED, 'room closed');
     if (this.store.expireClosed(now - this.o.closedTtlDays * 86_400_000, this.o.maxClosed)) this.used = this.store.stats().bytes;
     return true;
+  }
+
+  /** Everyone out of an open room, and the room out of memory: it's written no more, and what its people still send is ignored. */
+  sendAway(room, code, reason) {
+    clearTimeout(room.timer);
+    clearTimeout(room.asking);
+    Object.assign(room, { closed: true, timer: null, asking: null, row: null, dirty: false });
+    this.rooms.delete(room.id);
+    for (const p of room.peers.values()) p.ws.close(code, reason);
+  }
+
+  /** `peer` hasn't got the room's document from the others: does anyone there have it? (See the top, "Nobody answers".) */
+  ask(room, peer) {
+    if (room.asking) return;
+    room.answered = false;
+    for (const p of room.peers.values()) if (p !== peer) sendControl(p.ws, { t: 'who' });
+    room.asking = setTimeout(() => {
+      room.asking = null;
+      if (room.answered || !room.peers.has(peer.id)) return;
+      this.flush(room);
+      if (room.dirty) return; // the store doesn't take it: what's in memory is all there is
+      this.sendAway(room, CLOSE.AGAIN, 'connect again');
+      this.log('nobody in a room had its document: everyone connects again');
+    }, room.peers.size > 1 ? this.o.answerMs : 0);
   }
 
   /** Close the rooms whose time is up (every heartbeat; see the top). Returns how many closed. */
@@ -395,6 +423,8 @@ export class Relay {
       msg = JSON.parse(buf.toString('utf8'));
     } catch {}
     if (msg?.t === 'save') return this.onSave(room, peer, msg);
+    if (msg?.t === 'nodoc') return this.ask(room, peer);
+    if (msg?.t === 'have') return void (room.answered = true);
     peer.ws.close(CLOSE.PROTOCOL, 'unknown message');
   }
 
@@ -519,6 +549,7 @@ export class Relay {
     clearInterval(this.timer);
     for (const room of this.rooms.values()) {
       this.flush(room);
+      clearTimeout(room.asking);
       for (const p of room.peers.values()) p.ws.terminate();
     }
   }

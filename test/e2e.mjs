@@ -9,6 +9,7 @@
 // server's copy), a runner leaving mid-run; then the code saved on the server: the size limit, everyone
 // leaving and a new browser getting the code back, and an old copy coming back without doubling it;
 // and a Rust room whose language and code arrive in one go (a reload, a newcomer) showing its code once;
+// a first person who hasn't given a name, or whose page is asleep, not holding up the next one;
 // then a room closed after the interview: the candidate sent out and their browser forgetting it, the
 // link dead, and the code kept for the interviewer alone (sealed on the server, shown read-only).
 //
@@ -981,6 +982,84 @@ try {
   }
   for (const c of [ivoCtx, judyCtx]) await c.close();
   log('a language picked before the room was there sticks: a new room began in C++, and a newcomer’s pick switched the room once its code was in');
+
+  // 25c. Whoever is in the room first has its code for the next one, also when they can't be expected to
+  // answer. Lou writes some code and leaves. Kim opens the link and leaves the name question open: she's
+  // not in anyone's list and sees no code yet, but Max gets it from her at once.
+  const louCtx = await browser.newContext();
+  const lou = await louCtx.newPage();
+  watchPage(lou, 'lou');
+  await lou.goto(base + '/');
+  await lou.fill('#start-name', 'Lou');
+  await lou.click('#start-form button[type=submit]');
+  await lou.waitForURL(/\/r\/[a-z2-9]{12}$/);
+  const quietUrl = lou.url();
+  const quietCode = 'print("is anybody there?")';
+  await waitEditor(lou, LANGS.python.template);
+  await setEditor(lou, quietCode);
+  const isSaved = (p) => p.waitForFunction(() => document.querySelector('#save-state').textContent === 'Saved', null, { timeout: 10_000 });
+  await isSaved(lou);
+  await louCtx.close();
+
+  const kimCtx = await browser.newContext();
+  const kim = await kimCtx.newPage();
+  watchPage(kim, 'kim');
+  await kim.goto(quietUrl);
+  await waitEditor(kim, quietCode);
+  const hidden = (sel) => kim.$eval(sel, (e) => getComputedStyle(e).visibility === 'hidden');
+  for (const sel of ['#editor', '#output', '#stdin']) assert.equal(await hidden(sel), true, sel);
+  const maxCtx = await browser.newContext();
+  const max = await maxCtx.newPage();
+  watchPage(max, 'max');
+  await max.goto(quietUrl);
+  await max.fill('#name-input', 'Max');
+  await max.click('#name-submit');
+  await waitEditor(max, quietCode);
+  await isSaved(max);
+  assert.deepEqual(await people(max), ['Max']);
+  assert.equal(await max.textContent('#conn'), 'Live · nobody else here yet');
+  await kim.fill('#name-input', 'Kim');
+  await kim.click('#name-submit');
+  await waitPeople(max, 2);
+  for (const sel of ['#editor', '#output', '#stdin']) assert.equal(await hidden(sel), false, sel);
+  await setEditor(kim, quietCode + '\n# me');
+  await waitEditor(max, quietCode + '\n# me');
+  await isSaved(max);
+  await maxCtx.close();
+  log('the first one in hadn’t given a name yet: the next one got the code from her all the same, and saw her once she had');
+
+  // Then Kim's page stops, as in a tab the system has put to sleep: her browser still answers the
+  // server's pings, so she counts as there, but the page answers nobody. (The debugger stops it, at the
+  // next thing it does.) Nora gets the saved code after a few seconds. Kim's page starts over when it
+  // wakes: the code once, and edits flow.
+  const kimCdp = await kimCtx.newCDPSession(kim);
+  await waitPeople(kim, 1);
+  await kimCdp.send('Debugger.enable');
+  await kimCdp.send('Debugger.pause');
+  const noraCtx = await browser.newContext();
+  const nora = await noraCtx.newPage();
+  watchPage(nora, 'nora');
+  await nora.goto(quietUrl);
+  await nora.fill('#name-input', 'Nora');
+  await nora.click('#name-submit');
+  const asked = Date.now();
+  await nora.waitForFunction(() => document.querySelector('#conn').textContent === 'Opening the room…', null, { timeout: 5000 });
+  await nora.click('#editor .cm-content');
+  await nora.keyboard.insertText('nobody has this yet'); // refused: the document isn't the room's yet
+  assert.equal(await readEditor(nora), '');
+  await nora.waitForFunction(() => document.querySelector('#save-state').textContent === 'Saved', null, { timeout: 20_000 });
+  assert.equal(await readEditor(nora), quietCode + '\n# me');
+  const tookMs = Date.now() - asked;
+  const reloaded = kim.waitForEvent('load', { timeout: 15_000 });
+  await kimCdp.send('Debugger.disable');
+  await reloaded;
+  await waitPeople(nora, 2);
+  await waitEditor(kim, quietCode + '\n# me');
+  await setEditor(nora, quietCode + '\n# us');
+  await waitEditor(kim, quietCode + '\n# us');
+  await kimCtx.close();
+  await noraCtx.close();
+  log(`the only other one there was a page asleep: the saved code came after ${(tookMs / 1000).toFixed(1)} s, and that page started over when it woke`);
 
   // 26. Closing a room after the interview. Grace starts a room (her browser keeps its key), Henry
   // joins and types; only Grace's page offers Close room. Closing it sends Henry out and his browser

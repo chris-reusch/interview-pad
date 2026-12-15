@@ -371,6 +371,7 @@ button.pbtn:hover { background: color-mix(in srgb, var(--c) 18%, transparent); }
 .you { color: var(--muted); font-weight: 400; }
 
 .pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--panel); }
+.room.nameless .pane > :not(.pane-head) { visibility: hidden; } /* no code, input or output before the name is given */
 .editor-pane { grid-area: editor; border-right: 1px solid var(--border); }
 .side-pane { grid-area: side; display: grid; grid-template-rows: auto minmax(0, 1fr) auto minmax(90px, 32%); }
 

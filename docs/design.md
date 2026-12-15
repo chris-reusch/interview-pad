@@ -23,6 +23,8 @@ run it.
   - On connect, and whenever someone joins, a browser sends sync step 1 and its presence.
   - Every step 1 gets a step 2 back.
   - The server only adds join/leave notices, so presence clears at once when a tab closes.
+  - Someone who hasn't given a name yet isn't in anyone's list, and sees no code. Their browser syncs all the
+    same: as the first one in, it has the room for whoever comes next.
   - It also saves each room's code, which the browsers send it as text (below).
 - **Running code.** Run writes a request into the document, naming the presser's own browser as the runner.
   That browser runs the code and writes the output back, in batches, tagged with the run id.
@@ -56,6 +58,11 @@ On the server, as text, and in the browsers that have been in it.
   the starter code isn't saved.
 - **Coming back:** the first browser into an empty room gets the saved code. A room nobody opens for 90
   days is deleted.
+- **Joining others:** the browsers in the room send the document, and until all of it is there nobody can type
+  into the new one. If it doesn't come within 2.5 s, the server asks the others who has it. They may be gone
+  without a goodbye (a laptop shut, a network lost), which takes the server up to a minute to notice. If
+  nobody says they have it within another 2.5 s, everyone is sent to connect again, and the first one back
+  gets the saved code.
 - **Each browser's copy.** Every browser in a room also keeps the room's document in its localStorage
   (`ip:doc:<room>`, as `<generation>:<base64 Yjs update>`) and remembers the last 20 rooms. A copy that has
   everything saved, and more (edits that hadn't reached the server when the tab closed), comes back into
@@ -486,6 +493,8 @@ produces the same update, so two people seeding a buffer at once still get one c
 
 Relay frames are `[u32 BE sender id][varuint type][payload]`, where type 0 is Yjs sync and 1 is presence.
 Control messages are JSON text frames: `hello` (with the room's closing time, `closes`), `join`, `leave`,
-`saved`, `unsaved` and `closes` from the server, `save` from the browsers. A page connects to
-`/ws/<room>?v=5`, plus `&local=1&gen=…&sv=…` when it has a copy of the room. A page of another version is closed with 4009, and reloads. A closed room's sockets are closed
-with 4010, and the page doesn't come back.
+`saved`, `unsaved`, `closes` and `who` (who has the document?) from the server; `save`, `have` (the answer to
+`who`) and `nodoc` (nobody sent it) from the browsers. A page connects to `/ws/<room>?v=6`, plus
+`&local=1&gen=…&sv=…` when it has a copy of the room. A page of another version is closed with 4009, and reloads.
+A room nobody has the document of is closed with 4011, and its pages connect again. A closed room's sockets are
+closed with 4010, and the page doesn't come back.
