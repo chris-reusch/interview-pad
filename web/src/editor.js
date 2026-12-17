@@ -71,16 +71,31 @@ const theme = EditorView.theme({
   '.cm-completionIcon-property': { color: 'var(--syn-field)' },
   '.cm-completionIcon-namespace': { color: 'var(--syn-module)' },
   '.cm-completionIcon-keyword': { color: 'var(--syn-keyword)' },
-  // Other people's carets (carets.js): a 2px bar with a dot and their name, always showing, like a shared doc.
-  // The name must stay out of the page's text, so it's drawn here.
-  '.cm-ySelectionCaret': { position: 'relative', margin: '0 -1px', borderStyle: 'solid', borderWidth: '0 1px', borderColor: 'var(--who)' },
-  '.cm-ySelectionCaret::before, .cm-ySelectionCaret::after': { position: 'absolute', backgroundColor: 'var(--who)', pointerEvents: 'none' },
-  '.cm-ySelectionCaret::before': { content: '""', top: '-.2em', left: '-.2em', width: '.4em', height: '.4em', borderRadius: '50%' },
+  // Other people's carets (carets.js): a 2px bar with a dot. Their name opens from the dot while the mouse is on the
+  // caret: always showing, it hid the code above. It must stay out of the page's text, so it's drawn here.
+  '.cm-ySelectionCaret': { position: 'relative', margin: '0 -1px', borderStyle: 'solid', borderWidth: '0 1px', borderColor: 'var(--who)', cursor: 'text' },
+  // The dot, in a box as high as the line that's easy to point at. Clicks in it land in the code as anywhere else.
+  '.cm-ySelectionCaret::before': {
+    content: '""',
+    position: 'absolute',
+    top: '-.3em',
+    bottom: '-.2em',
+    left: '-6px',
+    width: '12px',
+    background: 'radial-gradient(circle at 50% .3em, var(--who) .18em, transparent .22em)',
+  },
   '.cm-ySelectionCaret::after': {
     content: 'attr(data-name)',
+    position: 'absolute',
     top: '-1.35em',
-    left: '-1px',
+    left: 'calc(var(--shift, 0px) - 1px)',
     zIndex: '101',
+    pointerEvents: 'none', // pointing at the name itself is pointing at the code under it
+    opacity: '0',
+    transform: 'scale(.3)',
+    transformOrigin: 'calc(0px - var(--shift, 0px)) 100%', // the dot
+    transition: 'opacity .1s, transform .1s',
+    backgroundColor: 'var(--who)',
     padding: '1px 5px',
     borderRadius: '3px 3px 3px 0',
     color: 'white',
@@ -91,6 +106,8 @@ const theme = EditorView.theme({
     lineHeight: 'normal',
     whiteSpace: 'nowrap',
   },
+  '.cm-ySelectionCaret:hover::after': { opacity: '1', transform: 'none' },
+  '.cm-ySelectionCaret.cm-nameBelow::after': { top: '100%', transformOrigin: 'calc(0px - var(--shift, 0px)) 0', borderRadius: '0 3px 3px 3px' },
 });
 
 /** Drops this person's edits that would take the text past `max`, and all of them while `ready()` is false. */

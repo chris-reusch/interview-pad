@@ -1,8 +1,9 @@
 // How the editor looks, in a real browser (headless Chromium from the Playwright cache), in light and
 // dark mode: a selection shows on the line the caret is on, your own and the other person's; another
-// person's caret shows their name, which never gets into the code; the syntax
-// colours of all four languages are the ones meant, both what the grammars tag and what the name rules
-// add (web/src/highlight.js); every colour is readable on the editor's background.
+// person's name never gets into the code, shows only while the mouse is on their caret, and then all of it;
+// a click on their caret lands in the code; the syntax colours of all four languages are the ones meant,
+// both what the grammars tag and what the name rules add (web/src/highlight.js); every colour is readable
+// on the editor's background.
 //
 // Needs `npm run build` first. Runs on its own (no internet, no vendor folder needed).
 //   node test/e2e-editor.mjs [--headed]
@@ -14,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { startServer } from '../server/server.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -184,7 +186,6 @@ try {
     await setCode(i % 2 ? ben : ann, code); // and leaves that person's caret at the end, where the next selection ends
     await bothShow(code);
   }
-  assert.equal(await ann.$eval('#editor .cm-ySelectionCaret', (e) => getComputedStyle(e, '::after').content), '"Ben"', 'Ben’s caret shows his name');
   // Single keys: a bracket goes around the selected lines, any other key replaces them, and undo brings them back.
   await ann.click('#editor .cm-content');
   await ann.keyboard.press('ControlOrMeta+a');
@@ -195,6 +196,90 @@ try {
   }
   log('typing over a selection that ends at the other person’s caret leaves their name out of the code');
 
+  // Ben's name opens while the mouse is on Ben's caret. Otherwise it would hide the code above.
+  const CARET = '#editor .cm-ySelectionCaret';
+  const box = (what) => ann.$eval(what, (e) => e.getBoundingClientRect().toJSON());
+  const caretAt = (x, within) =>
+    ann.waitForFunction(([c, x, d]) => Math.abs((document.querySelector(c)?.getBoundingClientRect().x ?? -99) - x) < d, [CARET, x, within]);
+  const named = (opacity, what) =>
+    ann
+      .waitForFunction(([c, o]) => getComputedStyle(document.querySelector(c), '::after').opacity === o, [CARET, opacity], { timeout: 3000 })
+      .catch(() => assert.fail(what));
+  const away = [5, 690];
+  const small = (word) => `above = [1, 2, 3, 4, 5, 6]\nhere = ${word}\nbelow = 0`;
+  await setCode(ann, small('some_value'));
+  await bothShow(small('some_value'));
+  const word = await boxOf(ann, 'some_value');
+  const spot = [word.x + word.width / 2, word.y + word.height / 2]; // some_|value
+  const clip = { x: spot[0] + 5, y: word.y - 12, width: 20, height: 10 }; // where the name opens, next to the dot
+  const look = async () => (await ann.waitForTimeout(150), ann.screenshot({ clip, caret: 'hide' }));
+  await ben.click('#editor .cm-content');
+  await ben.keyboard.press('ControlOrMeta+End');
+  await caretAt((await boxOf(ann, 'below')).x + 0.9 * word.width, 2); // nine characters on
+  await ann.mouse.move(...away);
+  const bare = await look();
+  await ben.mouse.click(...spot);
+  await caretAt(spot[0], 2);
+  assert.equal(await ann.$eval(CARET, (e) => getComputedStyle(e, '::after').content), '"Ben"');
+  await named('0', 'the name is closed while the mouse is elsewhere');
+  assert.ok((await look()).equals(bare), 'Ben’s caret hides nothing of the line above');
+  await ann.mouse.move(spot[0] + 4, spot[1]);
+  await named('1', 'the name opens with the mouse on the caret, or right next to it');
+  assert.ok(!(await look()).equals(bare), 'and it can be seen');
+  await ann.mouse.move(clip.x + 8, clip.y + 2);
+  await named('0', 'the name closes when the mouse goes to the code that it covers');
+  assert.ok((await look()).equals(bare), 'which can be read again');
+  // Ben types on while the mouse stays there. Safari needs a new caret then, or the name would stay open and go along.
+  await ann.mouse.move(...spot);
+  await named('1', 'the name opens again');
+  await ann.$eval(CARET, (e) => (e.old = true));
+  await ben.keyboard.insertText('more_'); // in one go, so it's one step to undo
+  await bothShow(small('some_more_value'));
+  await named('0', 'the name closes when the caret moves on');
+  assert.ok(!(await ann.$eval(CARET, (e) => e.old)), 'a caret that moved is a new one');
+  await ben.keyboard.press('ControlOrMeta+z');
+  await bothShow(small('some_value'));
+  // Clicks on the caret are clicks in the code.
+  for (const [clicks, then] of [[1, 'some_XYvalue'], [2, 'XY']]) {
+    await ann.waitForTimeout(600); // or it counts as one more click of the last round
+    await ann.mouse.click(...spot, { clickCount: clicks });
+    await ann.keyboard.insertText('XY');
+    await bothShow(small(then));
+    await ann.keyboard.press('ControlOrMeta+z');
+    await bothShow(small('some_value'));
+  }
+  log('the other person’s name shows only while the mouse is on their caret, and clicks there land in the code');
+
+  // At the editor's edges, the name opens where there's room for it.
+  await setCode(ann, Array.from({ length: 80 }, (_, i) => (i === 40 ? `far = "${'right '.repeat(60)}"` : `line_${i} = ${i}`)).join('\n'));
+  await ben.waitForFunction(() => document.querySelector('#editor .cm-content').textContent.includes('line_79'));
+  const scrollTo = (page, top) => page.$eval('#editor .cm-scroller', (e, top) => e.scrollTo(0, top), top);
+  const pane = await box('#editor .cm-scroller');
+  await scrollTo(ben, 600);
+  await ben.waitForFunction(() => document.querySelector('#editor .cm-content').textContent.includes('far = '));
+  const far = await boxOf(ben, 'far');
+  for (const [side, x] of [['left', far.x + 10], ['right', pane.right - 20]]) {
+    await ben.mouse.click(x, far.y + far.height / 2);
+    for (const line of ['middle', 'top']) {
+      await ann.mouse.move(...away);
+      await scrollTo(ann, 600);
+      await caretAt(x, 9);
+      if (line === 'top') await scrollTo(ann, 600 + (await box(CARET)).top - pane.top - 4);
+      const caret = await box(CARET);
+      await ann.mouse.move(caret.x + 1, caret.y + caret.height / 2);
+      await named('1', `${line} line, ${side}: the name opens`);
+      const name = await ann.$eval(CARET, (e) => {
+        const css = getComputedStyle(e, '::after'); // CSS draws the name, so there's no element to measure
+        const [x, y, width, height] = ['left', 'top', 'width', 'height'].map((k) => parseFloat(css[k]));
+        const [left, top] = [e.getBoundingClientRect().left + e.clientLeft + x, e.getBoundingClientRect().top + y];
+        return { left, top, right: left + width, bottom: top + height };
+      });
+      const all = name.left >= pane.left && name.right <= pane.right && name.top >= pane.top && name.bottom <= pane.bottom;
+      assert.ok(all, `${line} line, ${side}: all of the name shows ${JSON.stringify({ name, pane })}`);
+    }
+  }
+  log('at the editor’s edges, the name opens where all of it shows');
+
   // 3. The colours.
   for (const [lang, { code, want }] of Object.entries(CODE)) {
     if (lang !== 'python') {
@@ -204,7 +289,7 @@ try {
     await setCode(ann, code);
     for (const scheme of ['light', 'dark']) {
       await ann.emulateMedia({ colorScheme: scheme });
-      const got = await ann.evaluate((want) => {
+      const read = () => ann.evaluate((want) => {
         const probe = document.body.appendChild(document.createElement('i'));
         const name = (colour) => {
           for (const kind of new Set(['text', ...Object.values(want)])) {
@@ -227,7 +312,10 @@ try {
       // Two kinds may share one colour (escapes and built-ins do in light mode).
       const shared = scheme === 'light' ? (kind) => kind.replace('escape', 'builtin') : (kind) => kind;
       const plain = (o) => Object.fromEntries(Object.keys(want).map((k) => [k, shared(o[k] ?? 'not found')]));
-      assert.deepEqual(plain(got), plain(want), `${lang}, ${scheme}`);
+      // On a slow machine, the colours come a moment after the code.
+      let got = plain(await read());
+      for (const until = Date.now() + 5000; !isDeepStrictEqual(got, plain(want)) && Date.now() < until; got = plain(await read())) await ann.waitForTimeout(100);
+      assert.deepEqual(got, plain(want), `${lang}, ${scheme}`);
     }
     log(`${lang}: ${Object.keys(want).length} names and tokens have the colours they should, light and dark`);
   }

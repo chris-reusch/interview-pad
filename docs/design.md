@@ -468,7 +468,7 @@ web/src/runner.js           run requests, engines, output batching
 web/src/history.js          the console's runs: sections, what each header says, what a new run keeps
 web/src/langs.js            languages, starter code, seeding
 web/src/editor.js           CodeMirror 6 + y-codemirror.next
-web/src/carets.js           other people's carets and selections, with no text of theirs in the page
+web/src/carets.js           other people's carets and selections, with no text of theirs in the page; names show on hover
 web/src/highlight.js        syntax colours: the grammars' tags, plus rules for names (built-ins, types, …)
 web/src/suggest.js          autocomplete: what to offer where, and the editor's list
 web/src/suggest-code.js     autocomplete: reading the code, what its names stand for, types
@@ -501,7 +501,7 @@ test/highlight.test.mjs     the name rules of highlight.js: which names get whic
 test/suggest.test.mjs       autocomplete: what's offered where, in all four languages
 test/real-names.mjs         programs that check autocomplete's tables against the languages (for e2e-suggest)
 test/e2e.mjs                three browsers in one room, all four languages (headless Chromium)
-test/e2e-editor.mjs         selections and syntax colours in a real browser, light and dark
+test/e2e-editor.mjs         selections, the other person's caret and syntax colours in a real browser, light and dark
 test/e2e-suggest.mjs        autocomplete in a real browser: keys, typing whole programs, two people, real names
 test/e2e-admin.mjs          the private page's forms in a real browser: template, room from it, rename, close
 test/e2e-templates.mjs      a template made on the site in a real browser: link, saving, room, two tabs

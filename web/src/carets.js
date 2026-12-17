@@ -1,4 +1,4 @@
-// Other people's carets and selections: each in their colour, with their name on the caret.
+// Other people's carets and selections: each in their colour, with their name on the caret while the mouse is on it.
 //
 // After y-remote-selections.js in y-codemirror.next (MIT, Kevin Jahns), with one difference that matters:
 // the caret has no text in the page, and CSS draws the name (editor.js, attr(data-name)). When someone types
@@ -13,23 +13,34 @@ import * as Y from 'yjs';
 const othersMoved = Annotation.define();
 
 class Caret extends WidgetType {
-  constructor(color, name) {
+  /** `at`: its line and column. A caret that moves is drawn anew: Safari would keep its name open until the mouse moves. */
+  constructor(color, name, at) {
     super();
     this.color = color;
     this.name = name;
+    this.at = at;
   }
   eq(other) {
-    return other.color === this.color && other.name === this.name;
+    return other.color === this.color && other.name === this.name && other.at === this.at;
   }
-  toDOM() {
+  toDOM(view) {
     const el = document.createElement('span');
     el.className = 'cm-ySelectionCaret';
     el.dataset.name = this.name;
     el.style.setProperty('--who', this.color);
+    // The name opens above the caret and to its right. Where the editor ends, it goes below, or as far left as it must.
+    el.addEventListener('mouseenter', () => {
+      const caret = el.getBoundingClientRect();
+      const editor = view.scrollDOM.getBoundingClientRect();
+      const { width, height } = getComputedStyle(el, '::after');
+      const room = editor.left + view.scrollDOM.clientWidth - caret.left;
+      el.style.setProperty('--shift', `${Math.min(0, room - parseFloat(width))}px`);
+      el.classList.toggle('cm-nameBelow', caret.top - parseFloat(height) < editor.top);
+    });
     return el;
   }
   ignoreEvent() {
-    return true;
+    return false; // a click on somebody's caret is a click in the code there
   }
 }
 
@@ -87,7 +98,9 @@ class Others {
         if (last.from < to) ranges.push(mark.range(last.from, to));
       }
       // On the outside of the selection it ends.
-      ranges.push(Decoration.widget({ widget: new Caret(color, name), side: head > anchor ? -1 : 1 }).range(head));
+      const line = head === from ? first : last;
+      const widget = new Caret(color, name, `${line.number}:${head - line.from}`);
+      ranges.push(Decoration.widget({ widget, side: head > anchor ? -1 : 1 }).range(head));
     }
     return Decoration.set(ranges, true);
   }
