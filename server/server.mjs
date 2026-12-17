@@ -103,6 +103,14 @@ function readJson(req) {
     req.on('error', reject);
   });
 }
+
+/**
+ * The address a request asks for. Throws if it makes no sense. Two slashes in front are part of the
+ * path: on its own, `new URL` takes "//blog/" for the start page of a host called blog, and bots got
+ * a 200 for whatever they tried that way. (A proxy may send the whole address, "http://...".)
+ */
+const requestUrl = (req) => new URL(req.url.startsWith('/') ? `http://localhost${req.url}` : req.url, 'http://localhost');
+
 const WS_RE = /^\/ws\/([A-Za-z0-9_-]{6,64})$/;
 const MAX_FRAME = 4 * 1024 * 1024;
 
@@ -487,7 +495,7 @@ export async function startServer({
     };
     let pathname;
     try {
-      pathname = new URL(req.url, 'http://localhost').pathname;
+      pathname = requestUrl(req).pathname;
     } catch {
       return text(400, 'bad request\n');
     }
@@ -546,7 +554,7 @@ export async function startServer({
     let m = null;
     let query = new URLSearchParams();
     try {
-      const url = new URL(req.url, 'http://localhost');
+      const url = requestUrl(req);
       m = WS_RE.exec(url.pathname);
       query = url.searchParams;
     } catch {}

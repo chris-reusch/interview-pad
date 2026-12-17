@@ -184,6 +184,7 @@ test('bad room ids and paths are refused before the upgrade', async () => {
   for (const room of ['short', 'has space', 'x'.repeat(65), 'a/b/c']) {
     await assert.rejects(connect(room), (e) => e.status === 404 || e.status === undefined, room);
   }
+  await assert.rejects(connect('room-slashes', { server: `${host}//x` }), (e) => e.status === 404);
 });
 
 test('browsers from other sites are refused (Origin must match Host)', async () => {
@@ -330,6 +331,14 @@ test('static files: routes, CSPs, compression, caching, methods', async () => {
   for (const p of ['/nope', '/r/x', '/assets/app.js.gz', '/%2e%2e/etc/passwd', '/server.mjs']) {
     assert.equal((await fetch(base + p)).status, 404, p);
   }
+  // Two slashes in front don't make a host: //blog/ isn't the start page of a host called blog.
+  for (const p of ['//', '//blog/', '//xmlrpc.php', '///blog/', '//x/healthz', '//x/r/room-slashes', '//x/assets/app.js', '//x/vendor/rustc/1.0-test/rustc.wasm']) {
+    assert.equal((await fetch(base + p)).status, 404, p);
+  }
+  // (a proxy may send the whole address, and that one does name a host)
+  const whole = await new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port: app.port, path: 'http://pad.example/healthz' }, resolve).on('error', reject));
+  whole.resume();
+  assert.equal(whole.statusCode, 200);
   assert.equal((await fetch(base + '/', { method: 'POST' })).status, 405);
   assert.equal(await (await fetch(base + '/healthz')).text(), 'ok\n');
 });
